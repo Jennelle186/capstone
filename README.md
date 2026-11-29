@@ -10,7 +10,7 @@
 ![Vertex AI](https://img.shields.io/badge/Vertex%20AI-Gemini%202.5%20Flash-4285F4?logo=googlecloud)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker)
 
-**Live demo:** [[add link]](https://ccs-edms.bid/) 
+**Live demo:** [[Live Link](https://ccs-edms.bid/)] 
 <img width="1904" height="939" alt="image" src="https://github.com/user-attachments/assets/e6edf94b-79ae-413c-bdf1-535188d174d2" />
 
 
@@ -160,4 +160,4 @@ Feature-branch workflow: `main` holds stable, tested code. Features such as `fea
 
 ---
 
-**Author:** Ceed Jennelle Lorenzo · [LinkedIn]([add-link](https://www.linkedin.com/in/ceed-jennelle-lorenzo-49729a242/))
+**Author:** Ceed Jennelle Lorenzo · [LinkedIn](https://www.linkedin.com/in/ceed-jennelle-lorenzo-49729a242/)
