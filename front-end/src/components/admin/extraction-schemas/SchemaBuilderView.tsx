@@ -27,7 +27,7 @@ import { findDuplicateCanonicalKeys } from "@/lib/analytics-utils";
 import { getPreviewSchema, groupBySection, mergeGroupSuggestions, statusLabel } from "@/lib/schema-utils";
 import type { CanonicalKeyItem, CanonicalKeyRegistrationPayload } from "@/types/analytics";
 import type { DocumentTypeApiRecord } from "@/types/documentType";
-import type { ExtractionSchemaField, ExtractionSchemaPayload } from "@/types/extractionSchema";
+import type { ExtractionSchemaField, ExtractionSchemaPayload, SamplePreviewState } from "@/types/extractionSchema";
 import FieldEditorRow from "./FieldEditorRow";
 import InsertZone from "./InsertZone";
 
@@ -41,6 +41,8 @@ interface SchemaBuilderViewProps {
     isActionPending: boolean;
     formError: string;
     generateError: string;
+    samplePreview?: SamplePreviewState;
+    onRefreshSamplePreview?: () => void;
     maximized: boolean;
     onToggleMaximize: () => void;
     onFormStatePatch: (patch: Partial<ExtractionSchemaPayload>) => void;
@@ -57,6 +59,49 @@ interface SchemaBuilderViewProps {
     onRegisterCanonicalKey?: (payload: CanonicalKeyRegistrationPayload) => Promise<CanonicalKeyItem>;
 }
 
+/** The stored sample, shown in the builder so the admin can check it against the fields. */
+function SamplePreview({
+  fileName,
+  preview,
+  onRefresh,
+}: {
+  fileName: string | null | undefined;
+  preview: SamplePreviewState;
+  onRefresh?: () => void;
+}) {
+  const label = fileName || "Stored sample";
+  const isImage = /\.(png|jpe?g)$/i.test(label);
+  return (
+    <section aria-labelledby="sample-preview-title" className="mb-4 overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="border-b border-slate-100 px-4 py-2.5">
+        <h3 id="sample-preview-title" className="text-sm font-semibold text-slate-800">Sample preview</h3>
+        <p className="truncate text-xs text-slate-500">{label}</p>
+      </div>
+      <div className="h-[480px] bg-slate-100">
+        {preview.loading && !preview.url ? (
+          <p className="p-4 text-sm text-slate-500">Loading the sample…</p>
+        ) : null}
+        {preview.error ? (
+          <div className="p-4 text-sm text-destructive">
+            <p>{preview.error}</p>
+            {onRefresh ? (
+              <Button variant="outline" size="sm" className="mt-3 rounded-xl" onClick={onRefresh}>
+                Try again
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {preview.url && isImage ? (
+          <img src={preview.url} alt={`Sample preview of ${label}`} className="h-full w-full object-contain" />
+        ) : null}
+        {preview.url && !isImage ? (
+          <iframe title={`Sample preview of ${label}`} src={preview.url} className="h-full w-full" />
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 export default function SchemaBuilderView({
     formState,
     documentTypes,
@@ -65,6 +110,8 @@ export default function SchemaBuilderView({
     isGenerating,
     formError,
     generateError,
+    samplePreview = { url: null, error: "", loading: false },
+    onRefreshSamplePreview,
     maximized,
     onToggleMaximize,
     onFormStatePatch,
@@ -129,9 +176,18 @@ export default function SchemaBuilderView({
         <div className={maximized ? "flex-1 overflow-y-auto p-6 space-y-6" : "space-y-6"}>
             <div
                 data-tour="schema-drop-zone"
+                role="button"
+                tabIndex={0}
+                aria-label="Choose a sample file to generate schema fields"
                 onDragOver={handleDragOver}
                 onDrop={handleDrop}
-                className="rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/50 p-5 text-center hover:bg-muted/40 transition-colors cursor-pointer"
+                onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        fileInputRef.current?.click();
+                    }
+                }}
+                className="rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/50 p-5 text-center hover:bg-muted/40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => fileInputRef.current?.click()}
             >
                 <input
@@ -154,15 +210,23 @@ export default function SchemaBuilderView({
                         </div>
                         <div className="text-left">
                             <p className="text-sm font-semibold text-slate-700">Drop a document to auto-generate schema fields</p>
-                            <p className="text-xs text-slate-400">or click to browse: supports PDF, PNG, JPG</p>
+                            <p className="text-xs text-slate-400">or click to choose a file. Supported types: PDF, PNG, JPG.</p>
                         </div>
                     </div>
                 )}
             </div>
+            {formState.sample_file_key || samplePreview.loading ? (
+                <SamplePreview
+                    fileName={formState.source_file_name}
+                    preview={samplePreview}
+                    onRefresh={onRefreshSamplePreview}
+                />
+            ) : null}
             {generateError ? (
                 <div role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
                     <p className="font-semibold">Schema generation failed.</p>
                     <p className="mt-1">{generateError}</p>
+                    <p className="mt-1 text-xs">Try a different file, or add the fields by hand with Add Field Row.</p>
                 </div>
             ) : null}
             <Card className="border-slate-200 shadow-xs">
@@ -190,12 +254,12 @@ export default function SchemaBuilderView({
                 <CardContent className="pt-6 space-y-6">
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
                         <div className="md:col-span-4 space-y-1.5 text-left">
-                            <Label>Document Type</Label>
+                            <Label htmlFor="schema-document-type">Document Type</Label>
                             <Select
                                 value={formState.document_type_id ?? "__none__"}
                                 onValueChange={(v) => onDocumentTypeChange(v === "__none__" ? null : v)}
                             >
-                                <SelectTrigger data-tour="schema-document-type"><SelectValue placeholder="Select document type" /></SelectTrigger>
+                                <SelectTrigger id="schema-document-type" data-tour="schema-document-type"><SelectValue placeholder="Select document type" /></SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="__none__">None (Legacy)</SelectItem>
                                     {activeDocTypes.map((dt) => (
@@ -205,16 +269,17 @@ export default function SchemaBuilderView({
                             </Select>
                         </div>
                         <div className="md:col-span-4 space-y-1.5 text-left">
-                            <Label>Schema Display Name</Label>
-                            <Input data-tour="schema-name" value={formState.name} onChange={(e) => onFormStatePatch({ name: e.target.value })} />
+                            <Label htmlFor="schema-name">Schema Display Name</Label>
+                            <Input id="schema-name" data-tour="schema-name" value={formState.name} onChange={(e) => onFormStatePatch({ name: e.target.value })} />
                         </div>
                         <div className="md:col-span-2 space-y-1.5 text-left">
-                            <Label>Version</Label>
-                            <Input value={formState.version_label || ""} onChange={(e) => onFormStatePatch({ version_label: e.target.value })} />
+                            <Label htmlFor="schema-version">Version</Label>
+                            <Input id="schema-version" value={formState.version_label || ""} onChange={(e) => onFormStatePatch({ version_label: e.target.value })} />
                         </div>
                         <div className="md:col-span-2 space-y-1.5 text-left">
-                            <Label>Effective Date</Label>
+                            <Label htmlFor="schema-effective-date">Effective Date</Label>
                             <Input
+                                id="schema-effective-date"
                                 type="date"
                                 value={formState.effective_date || ""}
                                 onChange={(e) => onFormStatePatch({ effective_date: e.target.value })}
@@ -224,14 +289,15 @@ export default function SchemaBuilderView({
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                         <div className="space-y-1.5 text-left">
-                            <Label>Description</Label>
-                            <Textarea value={formState.description || ""} onChange={(e) => onFormStatePatch({ description: e.target.value })} className="min-h-[80px]" />
+                            <Label htmlFor="schema-description">Description</Label>
+                            <Textarea id="schema-description" value={formState.description || ""} onChange={(e) => onFormStatePatch({ description: e.target.value })} className="min-h-[80px]" />
                         </div>
                         <div className="space-y-1.5 text-left">
-                            <Label className="flex items-center gap-1.5 text-slate-700 font-bold">
+                            <Label htmlFor="schema-generation-prompt" className="flex items-center gap-1.5 text-slate-700 font-bold">
                                 <Sparkles className="h-3.5 w-3.5 text-emerald-600" /> Generation Prompt <span className="text-xs font-normal text-muted-foreground">(optional)</span>
                             </Label>
                             <Textarea
+                                id="schema-generation-prompt"
                                 data-tour="schema-generation-prompt"
                                 value={formState.generation_prompt || ""}
                                 onChange={(e) => onFormStatePatch({ generation_prompt: e.target.value })}

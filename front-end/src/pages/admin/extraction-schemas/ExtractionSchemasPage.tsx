@@ -47,6 +47,8 @@ import type {
 import type {
     ExtractionSchemaField,
     ExtractionSchemaGenerateResponse,
+    ExtractionSchemaSampleUrlResponse,
+    SamplePreviewState,
     ExtractionSchemaPayload,
     ExtractionSchemaRecord,
     SandboxExtractionResponse,
@@ -190,6 +192,42 @@ export default function ExtractionSchemasPage() {
             urls.forEach((url) => URL.revokeObjectURL(url));
         };
     }, [sampleFiles]);
+
+    // Preview of the sample in the builder. It works for saved and unsaved samples, because it is keyed by the stored file.
+    const [samplePreview, setSamplePreview] = useState<SamplePreviewState>({ url: null, error: "", loading: false });
+    const [samplePreviewRefresh, setSamplePreviewRefresh] = useState(0);
+    const sampleKeyForPreview = formState.sample_file_key;
+
+    useEffect(() => {
+        if (!sampleKeyForPreview) {
+            setSamplePreview({ url: null, error: "", loading: false });
+            return;
+        }
+        let cancelled = false;
+        let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+        setSamplePreview((prev) => ({ ...prev, loading: true, error: "" }));
+        requestWithAdminAuth(
+            `/api/admin/extraction-schemas/samples/url?file_id=${encodeURIComponent(sampleKeyForPreview)}`,
+        )
+            .then((res) => {
+                if (cancelled) return;
+                const payload = res as ExtractionSchemaSampleUrlResponse;
+                setSamplePreview({ url: payload.url, error: "", loading: false });
+                // Fetch a new link a minute before this one expires.
+                const expiresIn = Number.isFinite(payload.expires_in) ? payload.expires_in : 900;
+                const refreshInMs = Math.max(60, expiresIn - 60) * 1000;
+                refreshTimer = setTimeout(() => setSamplePreviewRefresh((n) => n + 1), refreshInMs);
+            })
+            .catch((error: unknown) => {
+                if (cancelled) return;
+                const message = error instanceof Error ? error.message : "Could not load the sample preview.";
+                setSamplePreview({ url: null, error: message, loading: false });
+            });
+        return () => {
+            cancelled = true;
+            if (refreshTimer) clearTimeout(refreshTimer);
+        };
+    }, [sampleKeyForPreview, samplePreviewRefresh, requestWithAdminAuth]);
 
     useEffect(() => {
         if (currentPageIndex >= sampleFiles.length) {
@@ -412,6 +450,13 @@ export default function ExtractionSchemasPage() {
         setFormError("");
         setGenerateError("");
     };
+
+    // Signed link to a saved schema's sample, for the preview in the Available Schemas list.
+    const requestSampleUrl = useCallback(
+        async (schemaId: string) =>
+            (await requestWithAdminAuth(`/api/admin/extraction-schemas/${schemaId}/sample-url`)) as ExtractionSchemaSampleUrlResponse,
+        [requestWithAdminAuth],
+    );
 
     const handleSchemaSelectChange = (schemaId: string) => {
         // A generation fills the open draft when it finishes. Switching now would merge it into the wrong schema.
@@ -659,7 +704,10 @@ export default function ExtractionSchemasPage() {
     };
 
     const handleGenerateSchema = async () => {
-        if (isGenerating) return;
+        if (isGenerating) {
+            toast.error("Wait for the current generation to finish before uploading another file.");
+            return;
+        }
 
         // The previous unsaved sample is removed only once the new one has been generated.
         const previousSample = formState.sample_file_key;
@@ -711,7 +759,10 @@ export default function ExtractionSchemasPage() {
     };
 
     const handleAutoGenerate = useCallback(async (files: File[]) => {
-        if (isGenerating) return;
+        if (isGenerating) {
+            toast.error("Wait for the current generation to finish before uploading another file.");
+            return;
+        }
         // The sandbox shows the new upload while it generates. If the generation fails, the previous files come back,
         // unless the admin has since changed the sandbox files.
         const previousSampleFiles = sampleFiles;
@@ -890,6 +941,9 @@ export default function ExtractionSchemasPage() {
                 onSampleFilesChange={handleSampleFilesChange}
                 onNewSchema={startNewSchema}
                 onClearGenerateError={() => setGenerateError("")}
+                samplePreview={samplePreview}
+                requestSampleUrl={requestSampleUrl}
+                onRefreshSamplePreview={() => setSamplePreviewRefresh((n) => n + 1)}
                 onRunExtraction={handleRunExtraction}
                 canonicalKeySuggestions={canonicalKeySuggestions}
                 analyticsGroupSuggestions={analyticsGroupSuggestions}

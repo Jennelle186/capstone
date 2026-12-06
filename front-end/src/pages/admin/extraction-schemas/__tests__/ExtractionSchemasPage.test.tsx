@@ -839,3 +839,85 @@ describe("ExtractionSchemasPage review fixes", () => {
         expect(hoisted.latestProps?.sampleFiles.map((f: File) => f.name)).toEqual(["sandbox.pdf"]);
     });
 });
+
+describe("ExtractionSchemasPage upload while a generation runs", () => {
+    beforeEach(() => {
+        hoisted.latestProps = null;
+    });
+
+    it("a second upload during a generation is refused with a message and sends no request", async () => {
+        let release: (value: unknown) => void = () => {};
+        hoisted.fetchMock = vi.fn(async (path: string) => {
+            if (path === "/api/admin/extraction-schemas/generate") return new Promise((resolve) => (release = resolve));
+            if (path.startsWith("/api/admin/extraction-schemas")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/document-types")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/analytics/canonical-keys")) return jsonResponse({ keys: [] });
+            return jsonResponse({});
+        });
+        await renderPage();
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([new File(["%PDF"], "a.pdf", { type: "application/pdf" })]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+        const generateCallsBefore = hoisted.fetchMock.mock.calls.filter(([p]) => p === "/api/admin/extraction-schemas/generate").length;
+
+        await act(async () => {
+            await hoisted.latestProps!.onAutoGenerate([new File(["%PDF"], "b.pdf", { type: "application/pdf" })]);
+        });
+
+        expect(toast.error).toHaveBeenCalledWith("Wait for the current generation to finish before uploading another file.");
+        const generateCallsAfter = hoisted.fetchMock.mock.calls.filter(([p]) => p === "/api/admin/extraction-schemas/generate").length;
+        expect(generateCallsAfter).toBe(generateCallsBefore);
+        await act(async () => {
+            release(jsonResponse({
+                file_id: "sample-z",
+                schema_json: { form_name: "F", form_control_id: "F", properties: {} },
+                fields_json: [],
+                source_file_name: "a.pdf",
+                document_type_id: null,
+                effective_date: null,
+            }));
+            await pending;
+        });
+    });
+});
+
+describe("ExtractionSchemasPage sample preview", () => {
+    beforeEach(() => {
+        hoisted.latestProps = null;
+    });
+
+    it("asks for a link to the stored sample, and passes the link to the builder", async () => {
+        hoisted.fetchMock = vi.fn(async (path: string) => {
+            if (path.startsWith("/api/admin/extraction-schemas/samples/url")) {
+                return jsonResponse({ url: "https://signed.example/sample", expires_in: 900 });
+            }
+            if (path === "/api/admin/extraction-schemas/generate") {
+                return jsonResponse({
+                    file_id: "admin-samples/xyz/form.pdf",
+                    schema_json: { form_name: "F", form_control_id: "F", properties: {} },
+                    fields_json: [],
+                    source_file_name: "form.pdf",
+                    document_type_id: null,
+                    effective_date: null,
+                });
+            }
+            if (path.startsWith("/api/admin/extraction-schemas")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/document-types")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/analytics/canonical-keys")) return jsonResponse({ keys: [] });
+            return jsonResponse({});
+        });
+        await renderPage();
+
+        await act(async () => {
+            await hoisted.latestProps!.onAutoGenerate([new File(["%PDF"], "form.pdf", { type: "application/pdf" })]);
+        });
+
+        await waitFor(() => expect(hoisted.latestProps?.samplePreview.url).toBe("https://signed.example/sample"));
+        const previewCall = hoisted.fetchMock.mock.calls.find(([p]) => String(p).startsWith("/api/admin/extraction-schemas/samples/url"));
+        expect(previewCall?.[0]).toBe(
+            `/api/admin/extraction-schemas/samples/url?file_id=${encodeURIComponent("admin-samples/xyz/form.pdf")}`,
+        );
+    });
+});

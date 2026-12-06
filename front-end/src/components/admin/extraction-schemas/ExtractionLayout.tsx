@@ -8,6 +8,8 @@ import type {
     ExtractionSchemaField,
     ExtractionSchemaPayload,
     ExtractionSchemaRecord,
+  ExtractionSchemaSampleUrlResponse,
+  SamplePreviewState,
 } from "@/types/extractionSchema";
 import SandboxTestingView from "./SandboxTestingView";
 import SchemaBuilderView from "./SchemaBuilderView";
@@ -51,6 +53,9 @@ interface ExtractionLayoutProps {
     analyticsGroupSuggestions?: string[];
     onRegisterCanonicalKey?: (payload: CanonicalKeyRegistrationPayload) => Promise<CanonicalKeyItem>;
     onClearGenerateError?: () => void;
+    samplePreview?: SamplePreviewState;
+    requestSampleUrl: (schemaId: string) => Promise<ExtractionSchemaSampleUrlResponse>;
+    onRefreshSamplePreview?: () => void;
 }
 
 export default function ExtractionLayout(props: ExtractionLayoutProps) {
@@ -118,6 +123,7 @@ export default function ExtractionLayout(props: ExtractionLayoutProps) {
                         onArchive={props.onArchive}
                         onNewSchema={props.onNewSchema}
                         isActionPending={props.isActionPending}
+                        requestSampleUrl={props.requestSampleUrl}
                     />
                 </div>
 
@@ -133,6 +139,8 @@ export default function ExtractionLayout(props: ExtractionLayoutProps) {
                             isActionPending={props.isActionPending}
                             formError={props.formError}
                             generateError={props.generateError}
+                            samplePreview={props.samplePreview}
+                            onRefreshSamplePreview={props.onRefreshSamplePreview}
                             maximized={builderMaximized}
                             onToggleMaximize={() => setBuilderMaximized(!builderMaximized)}
                             onFormStatePatch={props.onFormStatePatch}

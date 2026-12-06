@@ -203,6 +203,26 @@ async def get_extraction_schema_sample_url(
     return ExtractionSchemaSampleUrlResponse(url=url, expires_in=SAMPLE_URL_EXPIRES_IN)
 
 
+@router.get("/extraction-schemas/samples/url", response_model=ExtractionSchemaSampleUrlResponse)
+async def get_sample_url_for_key(
+    file_id: str = Query(..., max_length=512),
+    current_user: dict = Depends(require_admin),
+):
+    """Short-lived link to a stored sample, saved or not yet saved, so the builder can preview it."""
+    del current_user
+
+    if not is_admin_sample_key(file_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Not a sample upload.")
+    if not await asyncio.to_thread(blob_exists, file_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The sample file is no longer stored. Generate the schema again to add a new sample.",
+        )
+
+    url = await asyncio.to_thread(generate_presigned_url, file_id, SAMPLE_URL_EXPIRES_IN)
+    return ExtractionSchemaSampleUrlResponse(url=url, expires_in=SAMPLE_URL_EXPIRES_IN)
+
+
 @router.post("/extraction-schemas/samples/discard", response_model=SampleDiscardResponse)
 async def discard_unsaved_sample(
     payload: SampleDiscardRequest,

@@ -82,6 +82,18 @@ export interface SampleCleanupSummary {
     orphaned_keys: string[];
 }
 
+export interface ExtractionSchemaSampleUrlResponse {
+  url: string;
+  expires_in: number;
+}
+
+/** The builder's preview of the sample file. The link expires, so it is fetched again before then. */
+export interface SamplePreviewState {
+  url: string | null;
+  error: string;
+  loading: boolean;
+}
+
 export interface ExtractionSchemaGenerateResponse {
     schema_json: Record<string, unknown>;
     fields_json: ExtractionSchemaField[];
