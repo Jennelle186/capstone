@@ -74,4 +74,14 @@ describe("FieldEditorRow analytics group", () => {
 
     expect(onUpdate).toHaveBeenCalledWith("field-1", { analytics_group: "Health" });
   });
+
+  it("lists a group saved with stray spaces once, under its trimmed name", async () => {
+    const user = userEvent.setup();
+    renderRow({ analytics_group: "Demographics " });
+
+    const column = screen.getByText("Analytics Group").parentElement as HTMLElement;
+    await user.click(within(column).getByRole("combobox"));
+
+    expect(await screen.findAllByRole("option", { name: "Demographics" })).toHaveLength(1);
+  });
 });

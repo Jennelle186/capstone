@@ -68,6 +68,8 @@ export default function ExtractionSchemasPage() {
     const [isGenerating, setIsGenerating] = useState(false);
     const [isActionPending, setIsActionPending] = useState(false);
     const [formError, setFormError] = useState("");
+    // Shown under the upload area, and kept until the next upload, so a failed generation stays visible.
+    const [generateError, setGenerateError] = useState("");
     const [sampleFiles, setSampleFiles] = useState<File[]>([]);
     const [samplePreviewUrls, setSamplePreviewUrls] = useState<string[]>([]);
     const [currentPageIndex, setCurrentPageIndex] = useState(0);
@@ -223,16 +225,23 @@ export default function ExtractionSchemasPage() {
             setSampleFiles([]);
             setCurrentPageIndex(0);
             setFormError("");
+            setGenerateError("");
             initialParamAppliedRef.current = true;
         }
     }, [searchParams, schemas]);
 
     const startNewSchema = () => {
+        // A generation fills the open draft when it finishes, so the draft must stay open until then.
+        if (isGenerating) {
+            toast.error("Wait for the schema generation to finish before starting a new schema.");
+            return;
+        }
         setSelectedSchemaId(null);
         setFormState(createEmptyPayload());
         setSampleFiles([]);
         setCurrentPageIndex(0);
         setFormError("");
+        setGenerateError("");
     };
 
     // Guided tour support. The tour starts from a blank draft (so it never edits a live schema
@@ -263,6 +272,7 @@ export default function ExtractionSchemasPage() {
             setSampleFiles([]);
             setCurrentPageIndex(0);
             setFormError("");
+            setGenerateError("");
             tourBaselineRef.current = new Set(fresh.fields_json.map((field) => field.id));
             prompt.request.proceed();
             return;
@@ -305,12 +315,25 @@ export default function ExtractionSchemasPage() {
     // Archive and key registration are blocked during a guide, like Save and Activate.
     const guideActiveRef = useRef(false);
     guideActiveRef.current = guideActive;
+    const isGeneratingRef = useRef(false);
+    isGeneratingRef.current = isGenerating;
+    // A generation replaces the draft's fields when it finishes, so edits made meanwhile would be lost.
+    const refuseFieldEditWhileGenerating = () => {
+        if (!isGeneratingRef.current) return false;
+        toast.error("Wait for the schema generation to finish before editing fields.");
+        return true;
+    };
 
     useEffect(() => {
         // Runs before a guide starts. With no saved schema open, the guide starts straight away.
         // With a saved schema open, the admin chooses in a dialog first.
         const onRequestStart = (event: Event) => {
             const request = (event as CustomEvent<TourStartRequest>).detail;
+            if (isGeneratingRef.current) {
+                request.handled = true;
+                toast.error("Wait for the schema generation to finish before starting the guide.");
+                return;
+            }
             // The schemas are still loading, so the open schema is not known yet. Wait for the load to finish.
             if (isLoadingRef.current) {
                 request.handled = true;
@@ -387,34 +410,30 @@ export default function ExtractionSchemasPage() {
         setSampleFiles([]);
         setCurrentPageIndex(0);
         setFormError("");
+        setGenerateError("");
     };
 
     const handleSchemaSelectChange = (schemaId: string) => {
+        // A generation fills the open draft when it finishes. Switching now would merge it into the wrong schema.
+        if (isGenerating) {
+            toast.error("Wait for the schema generation to finish before switching schemas.");
+            return;
+        }
         const schema = schemas.find((item) => item.id === schemaId);
         if (schema) selectSchema(schema);
     };
 
+    // Live File Testing files are test inputs only. The schema's sample stays the file it was generated from,
+    // so a test upload never removes it. Only a new generation in the Builder replaces the sample.
     const handleSampleFilesChange = (files: File[]) => {
         setSampleFiles(files);
         setCurrentPageIndex(0);
-        // A different file means the generated sample no longer matches. It was never saved, so it is removed.
-        // The key is set to undefined, not null: null is sent on save and would clear a saved sample.
-        const previousSample = formState.sample_file_key;
-        // The name stays with the fields it was generated from. Generating again updates it.
-        setFormState((prev) => ({
-            ...prev,
-            sample_file_key: undefined,
-        }));
-        void discardUnsavedSample(previousSample);
     };
 
+    // Clear empties the Live File Testing inputs only. The generated sample stays with the draft.
     const clearSampleFiles = () => {
         setSampleFiles([]);
         setCurrentPageIndex(0);
-        // Clearing a staged file never removes a saved sample. Only an unsaved one is discarded.
-        const previousSample = formState.sample_file_key;
-        setFormState((prev) => ({ ...prev, sample_file_key: undefined }));
-        void discardUnsavedSample(previousSample);
     };
 
     const removeFileAt = (index: number) => {
@@ -430,6 +449,7 @@ export default function ExtractionSchemasPage() {
     }, []);
 
     const updateField = (fieldId: string, next: Partial<ExtractionSchemaField>) => {
+        if (refuseFieldEditWhileGenerating()) return;
         setFormState((prev) => {
             const previousField = prev.fields_json.find((field) => field.id === fieldId);
             const fields = prev.fields_json.map((field) =>
@@ -451,6 +471,7 @@ export default function ExtractionSchemasPage() {
     };
 
     const removeField = (fieldId: string) => {
+        if (refuseFieldEditWhileGenerating()) return;
         setFormState((prev) => {
             if (prev.fields_json.length <= 1) return prev;
 
@@ -504,6 +525,7 @@ export default function ExtractionSchemasPage() {
     );
 
     const addField = useCallback((afterFieldId?: string) => {
+        if (refuseFieldEditWhileGenerating()) return;
         setFormState((prev) => {
             const newField = createField();
             if (!afterFieldId) {
@@ -555,18 +577,25 @@ export default function ExtractionSchemasPage() {
     const [sectionNameDraft, setSectionNameDraft] = useState("");
 
     const addSection = useCallback((afterFieldId?: string) => {
+        if (refuseFieldEditWhileGenerating()) return;
         setSectionNameDraft("");
         setSectionPrompt({ afterFieldId });
     }, []);
 
     const confirmSection = () => {
         if (!sectionPrompt) return;
+        if (refuseFieldEditWhileGenerating()) return;
         const title = sectionNameDraft.trim() || "New Section";
         insertSection(title, sectionPrompt.afterFieldId);
         setSectionPrompt(null);
     };
 
     const handleSave = async () => {
+        // Saving during a generation could keep the old sample that the generation is about to discard.
+        if (isGenerating) {
+            toast.error("Wait for the schema generation to finish before saving.");
+            return;
+        }
         if (isSaving) return;
         if (guideActive) {
             setFormError("Saving is turned off during the guide. Finish or skip the guide to save.");
@@ -619,6 +648,7 @@ export default function ExtractionSchemasPage() {
             }
             setFormState(payload);
             setFormError("");
+            setGenerateError("");
         } catch (error) {
             const message = error instanceof Error ? error.message : "Failed to save extraction schema.";
             setFormError(message);
@@ -631,12 +661,8 @@ export default function ExtractionSchemasPage() {
     const handleGenerateSchema = async () => {
         if (isGenerating) return;
 
-        // A new generation replaces the sample from the last one, which was never saved, so remove it.
+        // The previous unsaved sample is removed only once the new one has been generated.
         const previousSample = formState.sample_file_key;
-        if (previousSample) {
-            setFormState((prev) => ({ ...prev, sample_file_key: undefined }));
-            void discardUnsavedSample(previousSample);
-        }
 
         const formData = new FormData();
         sampleFiles.forEach((file) => formData.append("files", file));
@@ -645,6 +671,7 @@ export default function ExtractionSchemasPage() {
         }
 
         setIsGenerating(true);
+        setGenerateError("");
         try {
             const response = (await requestWithAdminAuth(
                 "/api/admin/extraction-schemas/generate",
@@ -653,6 +680,9 @@ export default function ExtractionSchemasPage() {
                     body: formData,
                 },
             )) as ExtractionSchemaGenerateResponse;
+            if (previousSample && previousSample !== response.file_id) {
+                void discardUnsavedSample(previousSample);
+            }
 
             setFormState((prev) => {
                 const blueprint = response.schema_json as Record<string, unknown> | undefined;
@@ -669,10 +699,11 @@ export default function ExtractionSchemasPage() {
                 };
             });
             setFormError("");
+            setGenerateError("");
             toast.success("Schema generated. Review and edit the fields before saving.");
         } catch (error) {
             const message = error instanceof Error ? error.message : "Failed to generate schema.";
-            setFormError(message);
+            setGenerateError(message);
             toast.error(message);
         } finally {
             setIsGenerating(false);
@@ -681,9 +712,15 @@ export default function ExtractionSchemasPage() {
 
     const handleAutoGenerate = useCallback(async (files: File[]) => {
         if (isGenerating) return;
+        // The sandbox shows the new upload while it generates. If the generation fails, the previous files come back,
+        // unless the admin has since changed the sandbox files.
+        const previousSampleFiles = sampleFiles;
         setSampleFiles(files);
         setCurrentPageIndex(0);
         setIsGenerating(true);
+        setGenerateError("");
+        // The previous unsaved sample is removed only once the new one has been generated.
+        const previousSample = formState.sample_file_key;
         try {
             const formData = new FormData();
             files.forEach((f) => formData.append("files", f));
@@ -694,6 +731,9 @@ export default function ExtractionSchemasPage() {
                 "/api/admin/extraction-schemas/generate",
                 { method: "POST", body: formData },
             )) as ExtractionSchemaGenerateResponse;
+            if (previousSample && previousSample !== response.file_id) {
+                void discardUnsavedSample(previousSample);
+            }
             setFormState((prev) => {
                 const blueprint = response.schema_json as Record<string, unknown> | undefined;
                 return {
@@ -709,15 +749,17 @@ export default function ExtractionSchemasPage() {
                 };
             });
             setFormError("");
+            setGenerateError("");
             toast.success("Schema auto-generated from uploaded file.");
         } catch (error) {
             const message = error instanceof Error ? error.message : "Auto-generation failed.";
-            setFormError(message);
+            setSampleFiles((current) => (current === files ? previousSampleFiles : current));
+            setGenerateError(message);
             toast.error(message);
         } finally {
             setIsGenerating(false);
         }
-    }, [isGenerating, formState.generation_prompt, requestWithAdminAuth]);
+    }, [isGenerating, sampleFiles, formState.generation_prompt, formState.sample_file_key, requestWithAdminAuth, discardUnsavedSample]);
 
     const handleActivate = async (schemaId: string) => {
         if (!schemaId || isActionPending) return;
@@ -827,6 +869,7 @@ export default function ExtractionSchemasPage() {
                 isGenerating={isGenerating}
                 isActionPending={isActionPending}
                 formError={formError}
+                generateError={generateError}
                 isExtracting={isExtracting}
                 sandboxResponse={sandboxResponse}
                 onSchemaSelect={handleSchemaSelectChange}
@@ -846,6 +889,7 @@ export default function ExtractionSchemasPage() {
                 onRemoveFileAt={removeFileAt}
                 onSampleFilesChange={handleSampleFilesChange}
                 onNewSchema={startNewSchema}
+                onClearGenerateError={() => setGenerateError("")}
                 onRunExtraction={handleRunExtraction}
                 canonicalKeySuggestions={canonicalKeySuggestions}
                 analyticsGroupSuggestions={analyticsGroupSuggestions}

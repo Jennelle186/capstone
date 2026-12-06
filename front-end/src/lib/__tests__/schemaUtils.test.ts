@@ -16,3 +16,28 @@ describe("fieldsMissingLabel", () => {
     expect(fieldsMissingLabel([{ key: "@@" }])).toEqual([0]);
   });
 });
+
+describe("preparePayload analytics group", () => {
+  it("saves an analytics group with stray spaces trimmed, and keeps a missing group empty", async () => {
+    const { preparePayload, createField } = await import("@/lib/schema-utils");
+    const base = {
+      name: "Form",
+      version_label: null,
+      effective_date: null,
+      description: null,
+      schema_json: {},
+      fields_json: [
+        { ...createField(), key: "gender", analytics_group: "  Demographics " },
+        { ...createField(), key: "age", analytics_group: null },
+      ],
+      document_type_id: null,
+      status: "draft",
+      source_file_name: null,
+      generation_prompt: null,
+    } as unknown as Parameters<typeof preparePayload>[0];
+
+    const payload = preparePayload(base);
+
+    expect(payload.fields_json.map((f) => f.analytics_group)).toEqual(["Demographics", null]);
+  });
+});

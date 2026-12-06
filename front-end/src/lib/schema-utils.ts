@@ -294,6 +294,8 @@ export function preparePayload(form: ExtractionSchemaPayload): ExtractionSchemaP
             ...field,
             key: normalizeFieldKey(field.key),
             description: field.description.trim(),
+            // A stray space would split one analytics group into two, so trim the saved value too.
+            analytics_group: field.analytics_group?.trim() || null,
         }))
         .filter((field) => field.key);
 
@@ -372,4 +374,16 @@ export function computeFieldValue(
     }
 
     return result.toFixed(2);
+}
+
+/** Saved analytics groups plus the groups already set on fields of this schema, trimmed, sorted and without duplicates. */
+export function mergeGroupSuggestions(
+    saved: string[],
+    fields: { analytics_group?: string | null }[],
+): string[] {
+    const fromFields = fields.map((f) => f.analytics_group ?? "");
+    const all = [...saved, ...fromFields]
+        .map((g) => g.trim())
+        .filter((g) => g.length > 0);
+    return Array.from(new Set(all)).sort();
 }

@@ -396,3 +396,446 @@ describe("ExtractionSchemasPage guide timing and guarded writes", () => {
     expect(writeCalls()).toHaveLength(0);
   });
 });
+
+describe("ExtractionSchemasPage generation order and save guard", () => {
+    const generated = (fileId: string) => ({
+        file_id: fileId,
+        schema_json: { form_name: "Generated Form", form_control_id: "GF-1", properties: {} },
+        fields_json: [],
+        source_file_name: "sample.pdf",
+        document_type_id: null,
+        effective_date: null,
+    });
+    const sampleFile = () => new File(["%PDF-1.4"], "sample.pdf", { type: "application/pdf" });
+
+    /** Routes generate calls to `onGenerate`; discard and other calls are answered as the server would. */
+    function setupGenerate(onGenerate: () => Promise<unknown>) {
+        hoisted.fetchMock = vi.fn(async (path: string, _token: string, _init?: RequestInit) => {
+            if (path === "/api/admin/extraction-schemas/generate") return onGenerate();
+            if (path.startsWith("/api/admin/extraction-schemas/samples/discard")) return jsonResponse({});
+            if (path.startsWith("/api/admin/extraction-schemas")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/document-types")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/analytics/canonical-keys")) return jsonResponse({ keys: [] });
+            return jsonResponse({});
+        });
+    }
+
+    function discardCalls() {
+        return hoisted.fetchMock!.mock.calls.filter(([path]) =>
+            String(path).startsWith("/api/admin/extraction-schemas/samples/discard"),
+        );
+    }
+
+    beforeEach(() => {
+        hoisted.latestProps = null;
+    });
+
+    it("keeps the old sample until the new generation succeeds, then discards only the old one", async () => {
+        let call = 0;
+        setupGenerate(async () => jsonResponse(generated(call++ === 0 ? "sample-old" : "sample-new")));
+        await renderPage();
+
+        await act(async () => {
+            await hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+        expect(hoisted.latestProps?.formState.sample_file_key).toBe("sample-old");
+        expect(discardCalls()).toHaveLength(0);
+
+        await act(async () => {
+            await hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+        expect(hoisted.latestProps?.formState.sample_file_key).toBe("sample-new");
+        expect(discardCalls()).toHaveLength(1);
+        expect(JSON.parse((discardCalls()[0][2] as RequestInit).body as string)).toEqual({ file_id: "sample-old" });
+    });
+
+    it("keeps the old sample when the new generation fails and shows the error", async () => {
+        let call = 0;
+        setupGenerate(async () => {
+            if (call++ === 0) return jsonResponse(generated("sample-old"));
+            return { ok: false, status: 502, json: async () => ({ detail: "Gemini could not read the file." }) };
+        });
+        await renderPage();
+
+        await act(async () => {
+            await hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+        await act(async () => {
+            await hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+
+        expect(hoisted.latestProps?.formState.sample_file_key).toBe("sample-old");
+        expect(discardCalls()).toHaveLength(0);
+        expect(hoisted.latestProps?.generateError).toContain("Gemini could not read the file.");
+    });
+
+    it("refuses Save while a generation is running and sends no write", async () => {
+        let release: (value: unknown) => void = () => {};
+        setupGenerate(() => new Promise((resolve) => (release = resolve)));
+        await renderPage();
+
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+
+        const writesBefore = writeCalls().length;
+        await act(async () => {
+            await hoisted.latestProps!.onSave();
+        });
+        expect(writeCalls().length).toBe(writesBefore);
+
+        await act(async () => {
+            release(jsonResponse(generated("sample-new")));
+            await pending;
+        });
+        expect(hoisted.latestProps?.isGenerating).toBe(false);
+    });
+
+    it("clears the generation error when the admin switches tabs", async () => {
+        setupGenerate(async () => ({ ok: false, status: 502, json: async () => ({ detail: "Gemini failed." }) }));
+        await renderPage();
+
+        await act(async () => {
+            await hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+        expect(hoisted.latestProps?.generateError).toBeTruthy();
+
+        act(() => {
+            hoisted.latestProps!.onClearGenerateError();
+        });
+        expect(hoisted.latestProps?.generateError).toBe("");
+    });
+});
+
+describe("ExtractionSchemasPage schema switches and sandbox uploads during a generation", () => {
+    const generatedResponse = (fileId: string) => ({
+        file_id: fileId,
+        schema_json: { form_name: "Generated Form", form_control_id: "GF-2", properties: {} },
+        fields_json: [],
+        source_file_name: "sample.pdf",
+        document_type_id: null,
+        effective_date: null,
+    });
+    const sampleFile = () => new File(["%PDF-1.4"], "sample.pdf", { type: "application/pdf" });
+
+    /** Holds the generate call open until `release` is called, so the test runs while a generation is in flight. */
+    function setupHeldGenerate(schemas: unknown[]) {
+        let release: (value: unknown) => void = () => {};
+        hoisted.fetchMock = vi.fn(async (path: string, _token: string, _init?: RequestInit) => {
+            if (path === "/api/admin/extraction-schemas/generate") {
+                return new Promise((resolve) => (release = resolve));
+            }
+            if (path.startsWith("/api/admin/extraction-schemas/samples/discard")) return jsonResponse({});
+            if (path.startsWith("/api/admin/extraction-schemas")) return jsonResponse(schemas);
+            if (path.startsWith("/api/admin/document-types")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/analytics/canonical-keys")) return jsonResponse({ keys: [] });
+            return jsonResponse({});
+        });
+        return { release: (fileId: string) => release(jsonResponse(generatedResponse(fileId))) };
+    }
+
+    function discardCalls() {
+        return hoisted.fetchMock!.mock.calls.filter(([path]) =>
+            String(path).startsWith("/api/admin/extraction-schemas/samples/discard"),
+        );
+    }
+
+    beforeEach(() => {
+        hoisted.latestProps = null;
+    });
+
+    it("refuses to switch to another schema while a generation runs, so the result stays with the open schema", async () => {
+        const other = { ...activeSchemaRecord(), id: "schema-other", name: "Other Schema" };
+        const { release } = setupHeldGenerate([activeSchemaRecord(), other]);
+        await renderPage();
+        // The first schema is opened on load.
+        await waitFor(() => expect(hoisted.latestProps?.selectedSchemaId).toBe("schema-admission"));
+
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+
+        act(() => {
+            hoisted.latestProps!.onSchemaSelect("schema-other");
+        });
+        expect(hoisted.latestProps?.selectedSchemaId).toBe("schema-admission");
+        expect(toast.error).toHaveBeenCalledWith("Wait for the schema generation to finish before switching schemas.");
+
+        await act(async () => {
+            release("sample-new");
+            await pending;
+        });
+        expect(hoisted.latestProps?.selectedSchemaId).toBe("schema-admission");
+        expect(hoisted.latestProps?.formState.name).toBe("Admission Schema");
+        expect(hoisted.latestProps?.formState.sample_file_key).toBe("sample-new");
+    });
+
+    it("refuses New while a generation runs", async () => {
+        const { release } = setupHeldGenerate([activeSchemaRecord()]);
+        await renderPage();
+        act(() => {
+            hoisted.latestProps!.onSchemaSelect("schema-admission");
+        });
+        await waitFor(() => expect(hoisted.latestProps?.selectedSchemaId).toBe("schema-admission"));
+
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+
+        act(() => {
+            hoisted.latestProps!.onNewSchema();
+        });
+        expect(hoisted.latestProps?.selectedSchemaId).toBe("schema-admission");
+        expect(toast.error).toHaveBeenCalledWith("Wait for the schema generation to finish before starting a new schema.");
+
+        await act(async () => {
+            release("sample-new");
+            await pending;
+        });
+    });
+
+    it("does not start the guide while a generation runs", async () => {
+        const { release } = setupHeldGenerate([]);
+        await renderPage();
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+
+        const request = emitRequest();
+
+        expect(request.handled).toBe(true);
+        expect(request.proceed).not.toHaveBeenCalled();
+        expect(toast.error).toHaveBeenCalledWith("Wait for the schema generation to finish before starting the guide.");
+
+        await act(async () => {
+            release("sample-new");
+            await pending;
+        });
+    });
+
+    it("a Live File Testing upload keeps the generated sample and discards nothing", async () => {
+        const { release } = setupHeldGenerate([]);
+        await renderPage();
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([sampleFile()]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+        await act(async () => {
+            release("sample-kept");
+            await pending;
+        });
+        expect(hoisted.latestProps?.formState.sample_file_key).toBe("sample-kept");
+
+        act(() => {
+            hoisted.latestProps!.onSampleFilesChange([new File(["test"], "test.pdf", { type: "application/pdf" })]);
+        });
+
+        expect(hoisted.latestProps?.formState.sample_file_key).toBe("sample-kept");
+        expect(discardCalls()).toHaveLength(0);
+        expect(hoisted.latestProps?.sampleFiles.map((f: File) => f.name)).toEqual(["test.pdf"]);
+    });
+});
+
+describe("ExtractionSchemasPage save message and failed sandbox restore", () => {
+    const generatedResponse = (fileId: string) => ({
+        file_id: fileId,
+        schema_json: { form_name: "Generated Form", form_control_id: "GF-3", properties: {} },
+        fields_json: [],
+        source_file_name: "sample.pdf",
+        document_type_id: null,
+        effective_date: null,
+    });
+    const namedFile = (name: string) => new File(["%PDF-1.4"], name, { type: "application/pdf" });
+
+    beforeEach(() => {
+        hoisted.latestProps = null;
+    });
+
+    it("Save during a generation says why nothing was saved and sends no write", async () => {
+        let release: (value: unknown) => void = () => {};
+        hoisted.fetchMock = vi.fn(async (path: string) => {
+            if (path === "/api/admin/extraction-schemas/generate") return new Promise((resolve) => (release = resolve));
+            if (path.startsWith("/api/admin/extraction-schemas")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/document-types")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/analytics/canonical-keys")) return jsonResponse({ keys: [] });
+            return jsonResponse({});
+        });
+        await renderPage();
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([namedFile("a.pdf")]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+        const writesBefore = writeCalls().length;
+
+        await act(async () => {
+            await hoisted.latestProps!.onSave();
+        });
+
+        expect(toast.error).toHaveBeenCalledWith("Wait for the schema generation to finish before saving.");
+        expect(writeCalls().length).toBe(writesBefore);
+        await act(async () => {
+            release(jsonResponse(generatedResponse("sample-x")));
+            await pending;
+        });
+    });
+
+    it("a failed generation restores the files the sandbox was using before the upload", async () => {
+        let call = 0;
+        hoisted.fetchMock = vi.fn(async (path: string) => {
+            if (path === "/api/admin/extraction-schemas/generate") {
+                if (call++ === 0) return jsonResponse(generatedResponse("sample-1"));
+                return { ok: false, status: 502, json: async () => ({ detail: "Gemini failed." }) };
+            }
+            if (path.startsWith("/api/admin/extraction-schemas")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/document-types")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/analytics/canonical-keys")) return jsonResponse({ keys: [] });
+            return jsonResponse({});
+        });
+        await renderPage();
+        await act(async () => {
+            await hoisted.latestProps!.onAutoGenerate([namedFile("first.pdf")]);
+        });
+        expect(hoisted.latestProps?.sampleFiles.map((f: File) => f.name)).toEqual(["first.pdf"]);
+
+        await act(async () => {
+            await hoisted.latestProps!.onAutoGenerate([namedFile("second.pdf")]);
+        });
+
+        expect(hoisted.latestProps?.sampleFiles.map((f: File) => f.name)).toEqual(["first.pdf"]);
+        expect(hoisted.latestProps?.formState.sample_file_key).toBe("sample-1");
+    });
+});
+
+describe("ExtractionSchemasPage review fixes", () => {
+    const generatedResponse = (fileId: string) => ({
+        file_id: fileId,
+        schema_json: { form_name: "Generated Form", form_control_id: "GF-4", properties: {} },
+        fields_json: [],
+        source_file_name: "sample.pdf",
+        document_type_id: null,
+        effective_date: null,
+    });
+    const namedFile = (name: string) => new File(["%PDF-1.4"], name, { type: "application/pdf" });
+
+    function setupHeld() {
+        let release: (value: unknown) => void = () => {};
+        hoisted.fetchMock = vi.fn(async (path: string) => {
+            if (path === "/api/admin/extraction-schemas/generate") return new Promise((resolve) => (release = resolve));
+            if (path.startsWith("/api/admin/extraction-schemas/samples/discard")) return jsonResponse({});
+            if (path.startsWith("/api/admin/extraction-schemas")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/document-types")) return jsonResponse([]);
+            if (path.startsWith("/api/admin/analytics/canonical-keys")) return jsonResponse({ keys: [] });
+            return jsonResponse({});
+        });
+        return {
+            finish: (fileId: string) => release(jsonResponse(generatedResponse(fileId))),
+            fail: () => release({ ok: false, status: 502, json: async () => ({ detail: "Gemini failed." }) }),
+        };
+    }
+
+    function discardCalls() {
+        return hoisted.fetchMock!.mock.calls.filter(([path]) =>
+            String(path).startsWith("/api/admin/extraction-schemas/samples/discard"),
+        );
+    }
+
+    beforeEach(() => {
+        hoisted.latestProps = null;
+    });
+
+    it("refuses field edits while a generation runs, so the generated fields cannot overwrite them", async () => {
+        const held = setupHeld();
+        await renderPage();
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([namedFile("a.pdf")]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+
+        const fieldsBefore = hoisted.latestProps!.formState.fields_json.length;
+
+        act(() => {
+            hoisted.latestProps!.onAddField();
+        });
+
+        expect(toast.error).toHaveBeenCalledWith("Wait for the schema generation to finish before editing fields.");
+        expect(hoisted.latestProps?.formState.fields_json).toHaveLength(fieldsBefore);
+        await act(async () => {
+            held.finish("sample-x");
+            await pending;
+        });
+    });
+
+    it("a field edit after a failed generation keeps the error banner", async () => {
+        const held = setupHeld();
+        await renderPage();
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([namedFile("a.pdf")]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+        await act(async () => {
+            held.fail();
+            await pending;
+        });
+        expect(hoisted.latestProps?.generateError).toContain("Gemini failed.");
+
+        act(() => {
+            hoisted.latestProps!.onFormStatePatch({ name: "Typed name" });
+            hoisted.latestProps!.onFieldUpdate("missing-field", { label: "x" });
+        });
+
+        expect(hoisted.latestProps?.generateError).toContain("Gemini failed.");
+    });
+
+    it("Clear in Live File Testing empties the test files and keeps the generated sample", async () => {
+        const held = setupHeld();
+        await renderPage();
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([namedFile("a.pdf")]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+        await act(async () => {
+            held.finish("sample-kept");
+            await pending;
+        });
+
+        act(() => {
+            hoisted.latestProps!.onClearSampleFiles();
+        });
+
+        expect(hoisted.latestProps?.sampleFiles).toEqual([]);
+        expect(hoisted.latestProps?.formState.sample_file_key).toBe("sample-kept");
+        expect(discardCalls()).toHaveLength(0);
+    });
+
+    it("a failed generation does not replace files the admin staged in the sandbox meanwhile", async () => {
+        const held = setupHeld();
+        await renderPage();
+        let pending: Promise<void> = Promise.resolve();
+        act(() => {
+            pending = hoisted.latestProps!.onAutoGenerate([namedFile("builder.pdf")]);
+        });
+        await waitFor(() => expect(hoisted.latestProps?.isGenerating).toBe(true));
+        act(() => {
+            hoisted.latestProps!.onSampleFilesChange([namedFile("sandbox.pdf")]);
+        });
+        await act(async () => {
+            held.fail();
+            await pending;
+        });
+
+        expect(hoisted.latestProps?.sampleFiles.map((f: File) => f.name)).toEqual(["sandbox.pdf"]);
+    });
+});

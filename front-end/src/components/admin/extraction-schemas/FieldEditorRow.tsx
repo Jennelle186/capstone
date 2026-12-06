@@ -46,6 +46,8 @@ export default function FieldEditorRow({
     const [registerError, setRegisterError] = useState("");
     const [isRegistering, setIsRegistering] = useState(false);
     const [isAddingGroup, setIsAddingGroup] = useState(false);
+    // Compare the trimmed group name with the suggestions. Otherwise a group saved with stray spaces appears twice.
+    const trimmedGroup = field.analytics_group?.trim() || null;
     const [newGroup, setNewGroup] = useState("");
     const analyticsModeOptions = [
         { value: "__auto__", label: "Auto (inferred from type)" },
@@ -378,7 +380,7 @@ export default function FieldEditorRow({
                         </div>
                     ) : (
                         <Select
-                            value={field.analytics_group ?? "__none__"}
+                            value={trimmedGroup ?? "__none__"}
                             onValueChange={(value) => {
                                 if (value === "__add__") {
                                     setNewGroup("");
@@ -399,9 +401,9 @@ export default function FieldEditorRow({
                                         {group}
                                     </SelectItem>
                                 ))}
-                                {field.analytics_group && !analyticsGroupSuggestions.includes(field.analytics_group) && (
-                                    <SelectItem key={field.analytics_group} value={field.analytics_group}>
-                                        {field.analytics_group}
+                                {trimmedGroup && !analyticsGroupSuggestions.includes(trimmedGroup) && (
+                                    <SelectItem key={trimmedGroup} value={trimmedGroup}>
+                                        {trimmedGroup}
                                     </SelectItem>
                                 )}
                                 <SelectItem value="__add__">Add new group…</SelectItem>

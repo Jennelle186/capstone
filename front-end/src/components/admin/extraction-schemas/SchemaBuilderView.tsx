@@ -24,7 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { findDuplicateCanonicalKeys } from "@/lib/analytics-utils";
-import { getPreviewSchema, groupBySection, statusLabel } from "@/lib/schema-utils";
+import { getPreviewSchema, groupBySection, mergeGroupSuggestions, statusLabel } from "@/lib/schema-utils";
 import type { CanonicalKeyItem, CanonicalKeyRegistrationPayload } from "@/types/analytics";
 import type { DocumentTypeApiRecord } from "@/types/documentType";
 import type { ExtractionSchemaField, ExtractionSchemaPayload } from "@/types/extractionSchema";
@@ -40,6 +40,7 @@ interface SchemaBuilderViewProps {
     isGenerating: boolean;
     isActionPending: boolean;
     formError: string;
+    generateError: string;
     maximized: boolean;
     onToggleMaximize: () => void;
     onFormStatePatch: (patch: Partial<ExtractionSchemaPayload>) => void;
@@ -63,6 +64,7 @@ export default function SchemaBuilderView({
     saveLocked = false,
     isGenerating,
     formError,
+    generateError,
     maximized,
     onToggleMaximize,
     onFormStatePatch,
@@ -90,6 +92,10 @@ export default function SchemaBuilderView({
         (f) => !f.is_analytics && f.canonical_key,
     );
     const duplicateKeyFields = findDuplicateCanonicalKeys(formState.fields_json);
+
+    // Groups typed on this schema's fields also count as suggestions. A group then needs typing only once,
+    // even before the schema is saved or registered.
+    const groupSuggestions = mergeGroupSuggestions(analyticsGroupSuggestions, formState.fields_json);
 
     const toggleSection = (sid: string) => {
         setCollapsedSections((prev) => {
@@ -153,6 +159,12 @@ export default function SchemaBuilderView({
                     </div>
                 )}
             </div>
+            {generateError ? (
+                <div role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                    <p className="font-semibold">Schema generation failed.</p>
+                    <p className="mt-1">{generateError}</p>
+                </div>
+            ) : null}
             <Card className="border-slate-200 shadow-xs">
                 <CardHeader className="border-b border-slate-100 pb-5">
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -168,7 +180,7 @@ export default function SchemaBuilderView({
                                 {maximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
                                 {maximized ? "Minimize" : "Maximize"}
                             </Button>
-                            <Button data-tour="schema-save" onClick={onSave} disabled={isSaving || saveLocked} title={saveLocked ? "Saving is turned off during the guide" : undefined} variant="default" size="sm" className="rounded-xl px-4 font-bold bg-primary hover:bg-emerald-700 text-white cursor-pointer">
+                            <Button data-tour="schema-save" onClick={onSave} disabled={isSaving || isGenerating || saveLocked} title={saveLocked ? "Saving is turned off during the guide" : isGenerating ? "Wait for the schema generation to finish" : undefined} variant="default" size="sm" className="rounded-xl px-4 font-bold bg-primary hover:bg-emerald-700 text-white cursor-pointer">
                                 {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                                 {isSaving ? "Saving..." : "Save Schema"}
                             </Button>
@@ -332,7 +344,7 @@ export default function SchemaBuilderView({
                                                 onUpdate={onFieldUpdate}
                                                 onDelete={onRemoveField}
                                                 canonicalKeySuggestions={canonicalKeySuggestions}
-                                                analyticsGroupSuggestions={analyticsGroupSuggestions}
+                                                analyticsGroupSuggestions={groupSuggestions}
                                                 onRegisterCanonicalKey={onRegisterCanonicalKey}
                                                 duplicateWith={duplicateKeyFields.get(field.id) ?? []}
                                             />
