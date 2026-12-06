@@ -92,6 +92,8 @@ export interface SamplePreviewState {
   url: string | null;
   error: string;
   loading: boolean;
+  /** When the signed link stops working, in milliseconds since the epoch. */
+  expiresAt?: number;
 }
 
 export interface ExtractionSchemaGenerateResponse {

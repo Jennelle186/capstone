@@ -97,42 +97,60 @@ describe("SchemaSidebar sample preview", () => {
     expect(onSchemaSelect).not.toHaveBeenCalled();
   });
 
-  it("asks for a new link before the current one expires, and shows it", async () => {
+  it("does not reload an open sample on a timer, so the reader keeps their page", async () => {
     vi.useFakeTimers();
-    const requestSampleUrl = vi
-      .fn()
-      .mockResolvedValueOnce({ url: "https://signed.example/first", expires_in: 120 })
-      .mockResolvedValueOnce({ url: "https://signed.example/second", expires_in: 120 });
-    renderSidebar([schema()], requestSampleUrl);
+    try {
+      const requestSampleUrl = vi.fn(async () => ({ url: "https://signed.example/first", expires_in: 120 }));
+      renderSidebar([schema()], requestSampleUrl);
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview sample for Admission Form" }));
-    await act(async () => {});
-    expect(screen.getByTitle("Sample for Admission Form")).toHaveAttribute("src", "https://signed.example/first");
+      fireEvent.click(screen.getByRole("button", { name: "Preview sample for Admission Form" }));
+      await act(async () => {});
+      await act(async () => {
+        vi.advanceTimersByTime(30 * 60_000);
+      });
 
-    // 120 seconds minus the 60-second margin: the refresh comes at 60 seconds.
-    await act(async () => {
-      vi.advanceTimersByTime(60_000);
-    });
-    await act(async () => {});
-
-    expect(requestSampleUrl).toHaveBeenCalledTimes(2);
-    expect(screen.getByTitle("Sample for Admission Form")).toHaveAttribute("src", "https://signed.example/second");
+      expect(requestSampleUrl).toHaveBeenCalledTimes(1);
+      expect(screen.getByTitle("Sample for Admission Form")).toHaveAttribute("src", "https://signed.example/first");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("stops refreshing once the dialog is closed", async () => {
-    vi.useFakeTimers();
-    const requestSampleUrl = vi.fn(async () => ({ url: "https://signed.example/sample", expires_in: 120 }));
+  it("asks for a fresh link each time the preview opens", async () => {
+    const requestSampleUrl = vi
+      .fn()
+      .mockResolvedValueOnce({ url: "https://signed.example/first", expires_in: 900 })
+      .mockResolvedValueOnce({ url: "https://signed.example/second", expires_in: 900 });
     renderSidebar([schema()], requestSampleUrl);
 
     fireEvent.click(screen.getByRole("button", { name: "Preview sample for Admission Form" }));
     await act(async () => {});
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     await act(async () => {});
+    fireEvent.click(screen.getByRole("button", { name: "Preview sample for Admission Form" }));
+    await act(async () => {});
 
-    await act(async () => {
-      vi.advanceTimersByTime(10 * 60_000);
-    });
+    expect(requestSampleUrl).toHaveBeenCalledTimes(2);
+    expect(screen.getByTitle("Sample for Admission Form")).toHaveAttribute("src", "https://signed.example/second");
+  });
 
-    expect(requestSampleUrl).toHaveBeenCalledTimes(1);
+  it("asks once for a new link when an image sample fails to load", async () => {
+    const requestSampleUrl = vi
+      .fn()
+      .mockResolvedValueOnce({ url: "https://signed.example/expired", expires_in: 900 })
+      .mockResolvedValueOnce({ url: "https://signed.example/fresh", expires_in: 900 });
+    renderSidebar([schema({ sample_content_type: "image/png" })], requestSampleUrl);
+    fireEvent.click(screen.getByRole("button", { name: "Preview sample for Admission Form" }));
+    await act(async () => {});
+
+    fireEvent.error(screen.getByRole("img", { name: "Sample for Admission Form" }));
+    await act(async () => {});
+    expect(screen.getByRole("img", { name: "Sample for Admission Form" })).toHaveAttribute("src", "https://signed.example/fresh");
+
+    // The new link failing too does not ask again until an image has loaded, so a missing file cannot loop.
+    fireEvent.error(screen.getByRole("img", { name: "Sample for Admission Form" }));
+    fireEvent.error(screen.getByRole("img", { name: "Sample for Admission Form" }));
+    await act(async () => {});
+    expect(requestSampleUrl).toHaveBeenCalledTimes(2);
   });
 });

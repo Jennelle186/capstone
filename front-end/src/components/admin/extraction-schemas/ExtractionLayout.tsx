@@ -56,6 +56,8 @@ interface ExtractionLayoutProps {
     samplePreview?: SamplePreviewState;
     requestSampleUrl: (schemaId: string) => Promise<ExtractionSchemaSampleUrlResponse>;
     onRefreshSamplePreview?: () => void;
+    isDirty?: boolean;
+    allowNoDocumentType?: boolean;
 }
 
 export default function ExtractionLayout(props: ExtractionLayoutProps) {
@@ -141,6 +143,8 @@ export default function ExtractionLayout(props: ExtractionLayoutProps) {
                             generateError={props.generateError}
                             samplePreview={props.samplePreview}
                             onRefreshSamplePreview={props.onRefreshSamplePreview}
+                            isDirty={props.isDirty}
+                            allowNoDocumentType={props.allowNoDocumentType}
                             maximized={builderMaximized}
                             onToggleMaximize={() => setBuilderMaximized(!builderMaximized)}
                             onFormStatePatch={props.onFormStatePatch}

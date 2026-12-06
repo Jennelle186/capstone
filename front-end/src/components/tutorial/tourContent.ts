@@ -41,7 +41,7 @@ const EXAMPLE_UNITS_TAKEN: TourExample = {
     ["Label", "Units taken"],
     ["Variable key", "units_taken"],
     ["Type", "number"],
-    ["Required (REQ)", "On"],
+    ["Required", "On"],
   ],
 };
 
@@ -60,7 +60,7 @@ const EXAMPLE_EXTRA_UNITS: TourExample = {
     ["Label", "Extra units"],
     ["Variable key", "extra_units"],
     ["Type", "number"],
-    ["Required (REQ)", "Off"],
+    ["Required", "Off"],
   ],
 };
 
@@ -300,7 +300,7 @@ export const TOURS: Record<string, TourContent> = {
         id: "document-type",
         target: "schema-document-type",
         title: "Choose the document type",
-        body: "Pick the document students upload for this schema, such as Report Card. Leave it on None (Legacy) only for older schemas.",
+        body: "Pick the document students upload for this schema, such as Report Card. Every new schema needs one. Only an older saved schema can stay on No document type.",
       },
       {
         id: "start-by-file",
@@ -331,22 +331,22 @@ export const TOURS: Record<string, TourContent> = {
         id: "first-field",
         target: "schema-add-field",
         title: "Add a field",
-        body: "Click Add Field Row. Type a Label Name. The Variable Key is created from it automatically. Choose the type, then describe the value in AI Guideline Instructions so the AI knows what to read.",
+        body: "Click Add field. Each field is one row, under the column names Label Name, Type and What the AI should look for. Type a Label Name; the variable key is made from it, and it is shown under the box only when it differs from the label. Choose the type, then describe the value in What the AI should look for, so the AI knows what to read. For a select field, click Add options under the type.",
         example: EXAMPLE_UNITS_TAKEN,
       },
       {
         id: "required",
         target: "field-required",
         title: "Mark a field as required",
-        body: "Turn on REQ for a value the document must have. Leave it off for optional values.",
-        tip: "Required fields are the ones the system flags when they are missing.",
+        body: "The small buttons in each row's Settings column switch field options on and off. Click the asterisk button to make the field Required, for a value the document must have. Leave it off for optional values.",
+        tip: "Point at a settings button, or press Tab to reach it, to see its name. A coloured button is on; a plain grey icon is off. Required fields are the ones the system flags when they are missing.",
         example: EXAMPLE_UNITS_TAKEN,
       },
       {
         id: "analytics",
         target: "field-analytics",
         title: "Turn on analytics and set a group",
-        body: "Click the bar-chart icon on the field header to include it in analytics. Set an Analytics Group so related fields are reported together. Display Label is an optional name shown in analytics. Mode Override changes how the values are summarised; leave it on Auto unless you need something else.",
+        body: "Click the bar-chart button in the field's Settings to include it in analytics. A panel opens under the row. Set an Analytics Group so related fields are reported together. Display Label is an optional name shown in analytics. Chart type changes how the values are summarised; leave it on Auto unless you need something else.",
         example: EXAMPLE_ANALYTICS,
       },
       {
@@ -361,14 +361,14 @@ export const TOURS: Record<string, TourContent> = {
         id: "second-field",
         target: "schema-add-field",
         title: "Add another field",
-        body: "Click Add Field Row again, or hover between two fields and click Add Field. Name it Extra units and set its type to number.",
+        body: "Click Add field again, or point at the gap between two fields (or press Tab to reach it) and click Add Field. Name it Extra units and set its type to number.",
         example: EXAMPLE_EXTRA_UNITS,
       },
       {
         id: "computed",
         target: "field-computed",
         title: "Compute a field from others",
-        body: "Click the sigma icon to make a field computed. Its value is calculated from other number fields, not read from the document. Choose an operation (Average, Sum, Max or Min) and tick the fields it depends on.",
+        body: "Click the sigma (Σ) button in the field's Settings to make it computed. Its value is calculated from other number fields, not read from the document. Choose an operation (Average, Sum, Max or Min) and tick the fields it depends on.",
         tip: "Only number fields can be dependencies. If the list says No other fields available, set another field's type to number first.",
         example: EXAMPLE_COMPUTED,
       },
@@ -376,14 +376,14 @@ export const TOURS: Record<string, TourContent> = {
         id: "locked",
         target: "field-lock",
         title: "Lock a field",
-        body: "Click the lock icon to lock a field. A locked field can't be edited by students. Use it for values that only admins should set.",
+        body: "Click the lock button in the field's Settings to lock it for students. A locked field can't be edited by students. Use it for values that only admins should set.",
         example: EXAMPLE_LOCKED,
       },
       {
         id: "section",
         target: "field-insert-zone",
         title: "Add a section",
-        body: "Hover the line between two fields, click Add Section, and type a name, for example Enrolment load. The section's first field opens right away, so give it a Label Name. Fields placed below a section belong to it.",
+        body: "Point at the gap between two fields (or press Tab to reach it), click Add Section, and type a name, for example Enrolment load. The section's first field opens right away, so give it a Label Name. Fields placed below a section belong to it.",
         example: EXAMPLE_SECTION,
       },
       {

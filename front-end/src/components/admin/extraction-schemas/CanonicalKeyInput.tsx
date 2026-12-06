@@ -18,6 +18,8 @@ interface CanonicalKeyInputProps {
     suggestions: CanonicalKeyItem[];
     disabled?: boolean;
     duplicateWith?: string[];
+    /** Lets a visible label point at the input. */
+    id?: string;
 }
 
 export default function CanonicalKeyInput({
@@ -26,6 +28,7 @@ export default function CanonicalKeyInput({
     suggestions,
     disabled = false,
     duplicateWith = [],
+    id,
 }: CanonicalKeyInputProps) {
     const itemByKey = useMemo(() => {
         const lookup: Record<string, CanonicalKeyItem> = {};
@@ -79,9 +82,10 @@ export default function CanonicalKeyInput({
                 onValueChange={(next) => onChange(next ? (next as string) : null)}
             >
                 <ComboboxInput
+                    id={id}
                     placeholder="Search or type a canonical key..."
                     disabled={disabled}
-                    className={isDuplicate ? "border-destructive" : ""}
+                    className={isDuplicate ? "w-full border-destructive" : "w-full"}
                     onBlur={(event) => {
                         const raw = event.currentTarget.value;
                         const next = raw.trim();
@@ -103,12 +107,12 @@ export default function CanonicalKeyInput({
                 </ComboboxContent>
             </Combobox>
             {isDuplicate ? (
-                <p className="text-[10px] font-medium text-destructive">
+                <p className="text-xs font-medium text-destructive">
                     Duplicate: same key as &apos;{duplicateWith.join("', '")}&apos;. Each analytics field needs a unique key.
                 </p>
             ) : (
                 badge && (
-                    <Badge variant={badge.variant} className="text-[10px]">
+                    <Badge variant={badge.variant} className="h-auto max-w-full whitespace-normal text-left text-xs">
                         {badge.label}
                     </Badge>
                 )

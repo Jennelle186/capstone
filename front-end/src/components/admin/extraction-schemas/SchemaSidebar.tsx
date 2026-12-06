@@ -46,27 +46,21 @@ export default function SchemaSidebar({
     // The sample of the schema whose preview is open. The signed link is requested when the preview opens.
     const [preview, setPreview] = useState<{ schema: ExtractionSchemaRecord; url: string | null; error: string } | null>(null);
 
-    // The preview link expires, so the dialog asks for a new one shortly before the current one runs out.
+    // A new link is asked for each time the dialog opens. It is not renewed on a timer while the dialog is open:
+    // a new link would reload the PDF and lose the admin's page, and content that has loaded no longer needs it.
     const previewOpenForRef = useRef<string | null>(null);
-    const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-    const cancelPreviewRefresh = () => {
-        clearTimeout(refreshTimerRef.current);
-        refreshTimerRef.current = undefined;
-    };
+    // An image whose link has run out fails to load, and asks for a new link. Only once until an image loads:
+    // every link is new, so a sample that is gone for good would otherwise ask again and again.
+    const retriedRef = useRef(false);
 
     const loadPreview = async (schema: ExtractionSchemaRecord) => {
         try {
             const link = await requestSampleUrl(schema.id);
-            // The admin may have closed the dialog while the request was running. Do not schedule a refresh then.
+            // The admin may have closed the dialog, or opened another sample, while the request was running.
             if (previewOpenForRef.current !== schema.id) return;
             setPreview((current) => (current?.schema.id === schema.id ? { schema, url: link.url, error: "" } : current));
-            const expiresIn = Number.isFinite(link.expires_in) ? link.expires_in : 900;
-            cancelPreviewRefresh();
-            refreshTimerRef.current = setTimeout(() => void loadPreview(schema), Math.max(60, expiresIn - 60) * 1000);
         } catch (error) {
             if (previewOpenForRef.current !== schema.id) return;
-            cancelPreviewRefresh();
             const message = error instanceof Error ? error.message : "Could not load the sample.";
             setPreview((current) => (current?.schema.id === schema.id ? { schema, url: null, error: message } : current));
         }
@@ -74,19 +68,24 @@ export default function SchemaSidebar({
 
     const openPreview = (schema: ExtractionSchemaRecord) => {
         previewOpenForRef.current = schema.id;
+        retriedRef.current = false;
         setPreview({ schema, url: null, error: "" });
         void loadPreview(schema);
     };
 
     const closePreview = () => {
         previewOpenForRef.current = null;
-        cancelPreviewRefresh();
         setPreview(null);
+    };
+
+    const onPreviewImageError = () => {
+        if (!preview?.url || retriedRef.current) return;
+        retriedRef.current = true;
+        void loadPreview(preview.schema);
     };
 
     useEffect(() => () => {
         previewOpenForRef.current = null;
-        clearTimeout(refreshTimerRef.current);
     }, []);
 
     const [searchQuery, setSearchQuery] = useState("");
@@ -276,7 +275,7 @@ export default function SchemaSidebar({
                             <p className="p-4 text-sm text-slate-500">Loading the sample…</p>
                         ) : null}
                         {preview?.url && preview.schema.sample_content_type?.startsWith("image/") ? (
-                            <img src={preview.url} alt={`Sample for ${preview.schema.name}`} className="h-full w-full object-contain" />
+                            <img src={preview.url} alt={`Sample for ${preview.schema.name}`} onError={onPreviewImageError} onLoad={() => (retriedRef.current = false)} className="h-full w-full object-contain" />
                         ) : null}
                         {preview?.url && !preview.schema.sample_content_type?.startsWith("image/") ? (
                             <iframe title={`Sample for ${preview.schema.name}`} src={preview.url} className="h-full w-full" />

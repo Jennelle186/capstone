@@ -1,7 +1,7 @@
 import { useAuth } from "@clerk/clerk-react";
 import { Loader2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useBlocker, useSearchParams } from "react-router";
 import { toast } from "sonner";
 
 import ExtractionLayout from "@/components/admin/extraction-schemas/ExtractionLayout";
@@ -12,9 +12,13 @@ import {
     createField,
     getSchemaFields,
     hasSchemaProperties,
+    normalizeFieldKey,
     patchSchemaField,
     preparePayload,
     removeSchemaField,
+    restoreSchemaField,
+    sampleLinkExpired,
+    takeSchemaFieldNode,
 } from "@/lib/schema-utils";
 import type { DocumentTypeApiRecord } from "@/types/documentType";
 import { fieldsMissingLabel } from "@/lib/schema-utils";
@@ -62,7 +66,19 @@ export default function ExtractionSchemasPage() {
     const [schemas, setSchemas] = useState<ExtractionSchemaRecord[]>([]);
     const [documentTypes, setDocumentTypes] = useState<DocumentTypeApiRecord[]>([]);
     const [selectedSchemaId, setSelectedSchemaId] = useState<string | null>(null);
-    const [formState, setFormState] = useState<ExtractionSchemaPayload>(createEmptyPayload);
+    const [initialForm] = useState<ExtractionSchemaPayload>(createEmptyPayload);
+    const [formState, setFormState] = useState<ExtractionSchemaPayload>(initialForm);
+    // The form as it was last loaded or saved. The form has unsaved changes when it differs from this.
+    const [cleanSnapshot, setCleanSnapshot] = useState(() => formSnapshot(initialForm));
+    const isDirty = useMemo(() => formSnapshot(formState) !== cleanSnapshot, [formState, cleanSnapshot]);
+    // Changes whenever a different schema or a blank draft is opened, so an Undo from the old one is refused.
+    const formSessionRef = useRef(0);
+    // Replaces the whole form with a loaded, new or saved schema, and counts it as having no unsaved changes.
+    const replaceForm = useCallback((next: ExtractionSchemaPayload) => {
+        setFormState(next);
+        setCleanSnapshot(formSnapshot(next));
+        formSessionRef.current += 1;
+    }, []);
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     // True while the guided tour runs. Saving and activating are off then, so nothing from a guide reaches the database.
@@ -101,6 +117,15 @@ export default function ExtractionSchemasPage() {
         [],
     );
 
+    // False once the admin has left this page. A generation that finishes after that has no draft to fill.
+    const mountedRef = useRef(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
     // Deletes a generated sample that was never saved. The server refuses to delete a sample a schema still uses.
     const discardUnsavedSample = useCallback(
         async (fileId: string | null | undefined) => {
@@ -121,6 +146,10 @@ export default function ExtractionSchemasPage() {
 
     const loadData = useCallback(async () => {
         setIsLoading(true);
+        // The load may run twice (React StrictMode in development runs the effect twice), or finish after the
+        // admin has already opened something. Only a load that finishes before any schema or draft is opened
+        // opens the default schema, so a late one never replaces the open form and its edits.
+        const sessionAtLoad = formSessionRef.current;
         try {
             const [schemaPayload, docTypePayload, canonicalKeysResult] = await Promise.allSettled([
                 requestWithAdminAuth("/api/admin/extraction-schemas?status=all"),
@@ -153,10 +182,10 @@ export default function ExtractionSchemasPage() {
             setAnalyticsGroupSuggestions(groups);
 
             const hasSchemaQuery = window.location.search.includes("s=");
-            if (!hasSchemaQuery && payload.length > 0) {
+            if (!hasSchemaQuery && payload.length > 0 && formSessionRef.current === sessionAtLoad) {
                 const activeSchema = payload.find((schema) => schema.status === "active") ?? payload[0];
                 setSelectedSchemaId(activeSchema.id);
-                setFormState({
+                replaceForm({
                     name: activeSchema.name,
                     version_label: activeSchema.version_label ?? "",
                     effective_date: activeSchema.effective_date ?? "",
@@ -174,7 +203,7 @@ export default function ExtractionSchemasPage() {
         } finally {
             setIsLoading(false);
         }
-    }, [requestWithAdminAuth]);
+    }, [requestWithAdminAuth, replaceForm]);
 
     useEffect(() => {
         if (!isLoaded) return;
@@ -193,41 +222,54 @@ export default function ExtractionSchemasPage() {
         };
     }, [sampleFiles]);
 
-    // Preview of the sample in the builder. It works for saved and unsaved samples, because it is keyed by the stored file.
+    // Preview of the sample in the builder.
+    // A sample generated in this form (saved or not) is found by its storage key. The API does not send a saved
+    // schema's key, so a saved schema with no new generation is found through the schema's own sample link.
     const [samplePreview, setSamplePreview] = useState<SamplePreviewState>({ url: null, error: "", loading: false });
     const [samplePreviewRefresh, setSamplePreviewRefresh] = useState(0);
-    const sampleKeyForPreview = formState.sample_file_key;
+    const savedSchemaHasSample = schemas.some((schema) => schema.id === selectedSchemaId && schema.has_sample);
+    const samplePreviewPath = formState.sample_file_key
+        ? `/api/admin/extraction-schemas/samples/url?file_id=${encodeURIComponent(formState.sample_file_key)}`
+        : selectedSchemaId && savedSchemaHasSample
+          ? `/api/admin/extraction-schemas/${selectedSchemaId}/sample-url`
+          : null;
 
+    // A new sample starts from an empty preview, so the one it replaced is never shown in the meantime.
     useEffect(() => {
-        if (!sampleKeyForPreview) {
-            setSamplePreview({ url: null, error: "", loading: false });
-            return;
-        }
+        setSamplePreview({ url: null, error: "", loading: samplePreviewPath !== null });
+    }, [samplePreviewPath]);
+
+    // The link is asked for when the sample changes, and again only when the preview asks (Try again, or a link
+    // that has expired by the time the preview is shown). Not on a timer: a new link would reload an open PDF and
+    // lose the admin's page, and content that has loaded does not need the link any more.
+    useEffect(() => {
+        if (!samplePreviewPath) return;
         let cancelled = false;
-        let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-        setSamplePreview((prev) => ({ ...prev, loading: true, error: "" }));
-        requestWithAdminAuth(
-            `/api/admin/extraction-schemas/samples/url?file_id=${encodeURIComponent(sampleKeyForPreview)}`,
-        )
+        // A link that has run out is dropped while the new one loads. Shown again, it would load the storage
+        // service's "access denied" page instead of the sample. A link that still works stays until the new one comes.
+        setSamplePreview((prev) => ({
+            ...prev,
+            url: sampleLinkExpired(prev.expiresAt) ? null : prev.url,
+            loading: true,
+            error: "",
+        }));
+        requestWithAdminAuth(samplePreviewPath)
             .then((res) => {
                 if (cancelled) return;
                 const payload = res as ExtractionSchemaSampleUrlResponse;
-                setSamplePreview({ url: payload.url, error: "", loading: false });
-                // Fetch a new link a minute before this one expires.
                 const expiresIn = Number.isFinite(payload.expires_in) ? payload.expires_in : 900;
-                const refreshInMs = Math.max(60, expiresIn - 60) * 1000;
-                refreshTimer = setTimeout(() => setSamplePreviewRefresh((n) => n + 1), refreshInMs);
+                setSamplePreview({ url: payload.url, error: "", loading: false, expiresAt: Date.now() + expiresIn * 1000 });
             })
             .catch((error: unknown) => {
                 if (cancelled) return;
                 const message = error instanceof Error ? error.message : "Could not load the sample preview.";
-                setSamplePreview({ url: null, error: message, loading: false });
+                // A preview that is already showing stays. Only a sample with nothing to show gets the error.
+                setSamplePreview((prev) => (prev.url ? { ...prev, loading: false } : { url: null, error: message, loading: false }));
             });
         return () => {
             cancelled = true;
-            if (refreshTimer) clearTimeout(refreshTimer);
         };
-    }, [sampleKeyForPreview, samplePreviewRefresh, requestWithAdminAuth]);
+    }, [samplePreviewPath, samplePreviewRefresh, requestWithAdminAuth]);
 
     useEffect(() => {
         if (currentPageIndex >= sampleFiles.length) {
@@ -248,7 +290,7 @@ export default function ExtractionSchemasPage() {
         const match = schemas.find((s) => s.id === schemaIdFromUrl);
         if (match) {
             setSelectedSchemaId(match.id);
-            setFormState({
+            replaceForm({
                 name: match.name,
                 version_label: match.version_label ?? "",
                 effective_date: match.effective_date ?? "",
@@ -266,7 +308,30 @@ export default function ExtractionSchemasPage() {
             setGenerateError("");
             initialParamAppliedRef.current = true;
         }
-    }, [searchParams, schemas]);
+    }, [searchParams, schemas, replaceForm]);
+
+    // Asks before unsaved changes are thrown away by opening another schema or a blank draft.
+    type DiscardPrompt = { kind: "new" } | { kind: "select"; schemaId: string };
+    const [discardPrompt, setDiscardPrompt] = useState<DiscardPrompt | null>(null);
+
+    useEffect(() => {
+        if (!isDirty) return;
+        // Closing or reloading the tab would lose the edits, so the browser asks first.
+        const onBeforeUnload = (event: BeforeUnloadEvent) => {
+            event.preventDefault();
+            event.returnValue = "";
+        };
+        window.addEventListener("beforeunload", onBeforeUnload);
+        return () => window.removeEventListener("beforeunload", onBeforeUnload);
+    }, [isDirty]);
+
+    // Leaving for another page in the app (a sidebar link, Back) would also lose the edits, so it asks first.
+    // A change to this page's own query string, such as ?schema=, is not leaving.
+    const leaveBlocker = useBlocker(
+        ({ currentLocation, nextLocation }) => isDirty && currentLocation.pathname !== nextLocation.pathname,
+    );
+    // Set when Discard changes is clicked, so the dialog closing afterwards does not cancel the navigation.
+    const discardConfirmedRef = useRef(false);
 
     const startNewSchema = () => {
         // A generation fills the open draft when it finishes, so the draft must stay open until then.
@@ -274,8 +339,16 @@ export default function ExtractionSchemasPage() {
             toast.error("Wait for the schema generation to finish before starting a new schema.");
             return;
         }
+        if (isDirty) {
+            setDiscardPrompt({ kind: "new" });
+            return;
+        }
+        openBlankDraft();
+    };
+
+    const openBlankDraft = () => {
         setSelectedSchemaId(null);
-        setFormState(createEmptyPayload());
+        replaceForm(createEmptyPayload());
         setSampleFiles([]);
         setCurrentPageIndex(0);
         setFormError("");
@@ -286,6 +359,8 @@ export default function ExtractionSchemasPage() {
     // by accident), and when it ends it offers to remove only the fields it added.
     const formStateRef = useRef(formState);
     formStateRef.current = formState;
+    const schemasRef = useRef(schemas);
+    schemasRef.current = schemas;
     const selectedSchemaIdRef = useRef(selectedSchemaId);
     selectedSchemaIdRef.current = selectedSchemaId;
     const tourBaselineRef = useRef<Set<string> | null>(null);
@@ -306,7 +381,7 @@ export default function ExtractionSchemasPage() {
         if (prompt.kind === "start") {
             const fresh = createEmptyPayload();
             setSelectedSchemaId(null);
-            setFormState(fresh);
+            replaceForm(fresh);
             setSampleFiles([]);
             setCurrentPageIndex(0);
             setFormError("");
@@ -433,7 +508,7 @@ export default function ExtractionSchemasPage() {
 
     const selectSchema = (schema: ExtractionSchemaRecord) => {
         setSelectedSchemaId(schema.id);
-        setFormState({
+        replaceForm({
             name: schema.name,
             version_label: schema.version_label ?? "",
             effective_date: schema.effective_date ?? "",
@@ -465,8 +540,41 @@ export default function ExtractionSchemasPage() {
             return;
         }
         const schema = schemas.find((item) => item.id === schemaId);
+        if (!schema) return;
+        if (isDirty) {
+            setDiscardPrompt({ kind: "select", schemaId });
+            return;
+        }
+        selectSchema(schema);
+    };
+
+    const confirmDiscard = () => {
+        discardConfirmedRef.current = true;
+        // A sample generated in this form and never saved would otherwise stay in storage until the next cleanup.
+        // The server keeps a sample that a saved schema still uses, so this never removes a saved one.
+        // Not while a save runs: that save may be storing this very sample, and the server only sees it as used
+        // once the save has committed. If that save then fails, the next cleanup removes the sample.
+        if (!isSaving) void discardUnsavedSample(formStateRef.current.sample_file_key);
+        if (leaveBlocker.state === "blocked") {
+            setDiscardPrompt(null);
+            leaveBlocker.proceed();
+            return;
+        }
+        const prompt = discardPrompt;
+        setDiscardPrompt(null);
+        if (!prompt) return;
+        if (prompt.kind === "new") {
+            openBlankDraft();
+            return;
+        }
+        const schema = schemas.find((item) => item.id === prompt.schemaId);
         if (schema) selectSchema(schema);
     };
+
+    // A saved schema that has no document type keeps that choice. Every other schema needs one.
+    const allowNoDocumentType =
+        selectedSchemaId !== null &&
+        schemas.some((schema) => schema.id === selectedSchemaId && !schema.document_type_id);
 
     // Live File Testing files are test inputs only. The schema's sample stays the file it was generated from,
     // so a test upload never removes it. Only a new generation in the Builder replaces the sample.
@@ -517,18 +625,65 @@ export default function ExtractionSchemasPage() {
 
     const removeField = (fieldId: string) => {
         if (refuseFieldEditWhileGenerating()) return;
-        setFormState((prev) => {
-            if (prev.fields_json.length <= 1) return prev;
+        const current = formStateRef.current;
+        if (current.fields_json.length <= 1) return;
+        const index = current.fields_json.findIndex((field) => field.id === fieldId);
+        if (index === -1) return;
+        const removed = current.fields_json[index];
+        // Kept so Undo can put back the field's JSON schema entry exactly as it was.
+        const removedNode = hasSchemaProperties(current.schema_json)
+            ? takeSchemaFieldNode(current.schema_json, removed)
+            : null;
+        const session = formSessionRef.current;
 
-            const fieldToRemove = prev.fields_json.find((field) => field.id === fieldId);
-            return {
-                ...prev,
-                fields_json: prev.fields_json.filter((field) => field.id !== fieldId),
-                schema_json:
-                    fieldToRemove && hasSchemaProperties(prev.schema_json)
-                        ? removeSchemaField(prev.schema_json, fieldToRemove)
-                        : prev.schema_json,
-            };
+        setFormState((prev) => ({
+            ...prev,
+            fields_json: prev.fields_json.filter((field) => field.id !== fieldId),
+            schema_json: hasSchemaProperties(prev.schema_json)
+                ? removeSchemaField(prev.schema_json, removed)
+                : prev.schema_json,
+        }));
+
+        const name = removed.key.trim() || `Field ${index + 1}`;
+        toast(`Removed ${name}.`, {
+            duration: 8000,
+            action: {
+                label: "Undo",
+                onClick: () => {
+                    if (formSessionRef.current !== session) {
+                        toast.error("That field was in a schema that is no longer open, so it can't be restored.");
+                        return;
+                    }
+                    if (refuseFieldEditWhileGenerating()) return;
+                    // Two fields with one variable key would save as one value, and the restored entry would
+                    // replace the other field's entry in the JSON schema. So Undo is refused instead.
+                    const restoredKey = normalizeFieldKey(removed.key);
+                    const keyTaken =
+                        restoredKey !== "" &&
+                        formStateRef.current.fields_json.some(
+                            (field) => field.id !== removed.id && normalizeFieldKey(field.key) === restoredKey,
+                        );
+                    if (keyTaken) {
+                        toast.error(
+                            `${name} can't be restored because another field already uses the variable key ${restoredKey}.`,
+                        );
+                        return;
+                    }
+                    setFormState((prev) => {
+                        if (prev.fields_json.some((field) => field.id === removed.id)) return prev;
+                        const fields = [...prev.fields_json];
+                        fields.splice(Math.min(index, fields.length), 0, removed);
+                        return {
+                            ...prev,
+                            fields_json: fields,
+                            schema_json:
+                                removedNode && hasSchemaProperties(prev.schema_json)
+                                    ? restoreSchemaField(prev.schema_json, removed, removedNode)
+                                    : prev.schema_json,
+                        };
+                    });
+                },
+            },
         });
     };
 
@@ -668,11 +823,20 @@ export default function ExtractionSchemasPage() {
             setFormError("Add at least one schema field before saving.");
             return;
         }
+        if (!payload.document_type_id && !allowNoDocumentType) {
+            setFormError("Choose a document type before saving.");
+            return;
+        }
+
+        // The form can still be edited while the request runs. These tell what changed by the time it returns.
+        const formAtSave = formState;
+        const sessionAtSave = formSessionRef.current;
 
         setIsSaving(true);
         try {
+            let response: ExtractionSchemaRecord;
             if (selectedSchemaId) {
-                const response = (await requestWithAdminAuth(
+                response = (await requestWithAdminAuth(
                     `/api/admin/extraction-schemas/${selectedSchemaId}`,
                     {
                         method: "PATCH",
@@ -680,23 +844,35 @@ export default function ExtractionSchemasPage() {
                     },
                 )) as ExtractionSchemaRecord;
                 setSchemas((prev) => prev.map((schema) => (schema.id === response.id ? response : schema)));
-                setSelectedSchemaId(response.id);
                 toast.success("Extraction schema updated.");
             } else {
-                const response = (await requestWithAdminAuth("/api/admin/extraction-schemas", {
+                response = (await requestWithAdminAuth("/api/admin/extraction-schemas", {
                     method: "POST",
                     body: JSON.stringify(payload),
                 })) as ExtractionSchemaRecord;
                 setSchemas((prev) => [response, ...prev]);
-                setSelectedSchemaId(response.id);
                 toast.success("Extraction schema created.");
             }
-            setFormState(payload);
+
+            // Another schema or a blank draft was opened during the save. That form is left as it is.
+            if (formSessionRef.current !== sessionAtSave) return;
+
+            setSelectedSchemaId(response.id);
+            if (formStateRef.current === formAtSave) {
+                // No edits during the save: show the form as it was saved.
+                replaceForm(payload);
+            } else {
+                // Edits made during the save are kept, and still count as unsaved.
+                setCleanSnapshot(formSnapshot(formAtSave));
+            }
+            // Same schema, so an Undo from before the save may still restore a field.
+            formSessionRef.current = sessionAtSave;
             setFormError("");
             setGenerateError("");
         } catch (error) {
             const message = error instanceof Error ? error.message : "Failed to save extraction schema.";
-            setFormError(message);
+            // The banner belongs to the form that was saved. If another one is open now, the toast says it.
+            if (formSessionRef.current === sessionAtSave) setFormError(message);
             toast.error(message);
         } finally {
             setIsSaving(false);
@@ -706,6 +882,11 @@ export default function ExtractionSchemasPage() {
     const handleGenerateSchema = async () => {
         if (isGenerating) {
             toast.error("Wait for the current generation to finish before uploading another file.");
+            return;
+        }
+        // A generation discards the form's previous sample, which the running save may be storing.
+        if (isSaving) {
+            toast.error("Wait for the save to finish before generating a schema.");
             return;
         }
 
@@ -728,6 +909,12 @@ export default function ExtractionSchemasPage() {
                     body: formData,
                 },
             )) as ExtractionSchemaGenerateResponse;
+            // The admin left the page while the file was generating. The new sample has no draft to go to, so it is
+            // removed now rather than left for the next cleanup. The previous one was dealt with on leaving.
+            if (!mountedRef.current) {
+                void discardUnsavedSample(response.file_id);
+                return;
+            }
             if (previousSample && previousSample !== response.file_id) {
                 void discardUnsavedSample(previousSample);
             }
@@ -750,6 +937,7 @@ export default function ExtractionSchemasPage() {
             setGenerateError("");
             toast.success("Schema generated. Review and edit the fields before saving.");
         } catch (error) {
+            if (!mountedRef.current) return;
             const message = error instanceof Error ? error.message : "Failed to generate schema.";
             setGenerateError(message);
             toast.error(message);
@@ -761,6 +949,11 @@ export default function ExtractionSchemasPage() {
     const handleAutoGenerate = useCallback(async (files: File[]) => {
         if (isGenerating) {
             toast.error("Wait for the current generation to finish before uploading another file.");
+            return;
+        }
+        // A generation discards the form's previous sample, which the running save may be storing.
+        if (isSaving) {
+            toast.error("Wait for the save to finish before generating a schema.");
             return;
         }
         // The sandbox shows the new upload while it generates. If the generation fails, the previous files come back,
@@ -782,6 +975,12 @@ export default function ExtractionSchemasPage() {
                 "/api/admin/extraction-schemas/generate",
                 { method: "POST", body: formData },
             )) as ExtractionSchemaGenerateResponse;
+            // The admin left the page while the file was generating. The new sample has no draft to go to, so it is
+            // removed now rather than left for the next cleanup. The previous one was dealt with on leaving.
+            if (!mountedRef.current) {
+                void discardUnsavedSample(response.file_id);
+                return;
+            }
             if (previousSample && previousSample !== response.file_id) {
                 void discardUnsavedSample(previousSample);
             }
@@ -803,6 +1002,7 @@ export default function ExtractionSchemasPage() {
             setGenerateError("");
             toast.success("Schema auto-generated from uploaded file.");
         } catch (error) {
+            if (!mountedRef.current) return;
             const message = error instanceof Error ? error.message : "Auto-generation failed.";
             setSampleFiles((current) => (current === files ? previousSampleFiles : current));
             setGenerateError(message);
@@ -810,7 +1010,7 @@ export default function ExtractionSchemasPage() {
         } finally {
             setIsGenerating(false);
         }
-    }, [isGenerating, sampleFiles, formState.generation_prompt, formState.sample_file_key, requestWithAdminAuth, discardUnsavedSample]);
+    }, [isGenerating, isSaving, sampleFiles, formState.generation_prompt, formState.sample_file_key, requestWithAdminAuth, discardUnsavedSample]);
 
     const handleActivate = async (schemaId: string) => {
         if (!schemaId || isActionPending) return;
@@ -825,16 +1025,24 @@ export default function ExtractionSchemasPage() {
                 `/api/admin/extraction-schemas/${schemaId}/activate`,
                 { method: "POST" },
             )) as ExtractionSchemaRecord;
+            // The server demotes the other active schema of the same document type. The list shows that here.
+            const demoted = (schema: ExtractionSchemaRecord) =>
+                schema.id !== response.id && schema.status === "active" && schema.document_type_id === response.document_type_id;
+            const openId = selectedSchemaIdRef.current;
+            // The latest list, not the one from when Activate was clicked: a save may have changed the open schema since.
+            const openWasDemoted = schemasRef.current.some((schema) => schema.id === openId && demoted(schema));
             setSchemas((prev) =>
                 prev.map((schema) =>
-                    schema.id === response.id
-                        ? response
-                        : schema.status === "active" && schema.document_type_id === response.document_type_id
-                            ? { ...schema, status: "draft" }
-                            : schema,
+                    schema.id === response.id ? response : demoted(schema) ? { ...schema, status: "draft" } : schema,
                 ),
             );
-            setFormState((prev) => ({ ...prev, status: "active" }));
+            // The open form's status follows only what happened to the open schema. Saving sends this status, so a
+            // wrong one would activate the open schema (and demote the one just activated) on the next save.
+            if (openId === response.id) {
+                setFormState((prev) => ({ ...prev, status: "active" }));
+            } else if (openWasDemoted) {
+                setFormState((prev) => ({ ...prev, status: "draft" }));
+            }
             toast.success("Extraction schema is now active.");
         } catch (error) {
             toast.error(error instanceof Error ? error.message : "Failed to activate extraction schema.");
@@ -860,7 +1068,10 @@ export default function ExtractionSchemasPage() {
                 },
             )) as ExtractionSchemaRecord;
             setSchemas((prev) => prev.map((schema) => (schema.id === response.id ? response : schema)));
-            setFormState((prev) => ({ ...prev, status: "archived" }));
+            // Only the open schema's form changes. Archiving another schema from the list leaves it alone.
+            if (selectedSchemaIdRef.current === response.id) {
+                setFormState((prev) => ({ ...prev, status: "archived" }));
+            }
             toast.success("Extraction schema archived.");
         } catch (error) {
             toast.error(error instanceof Error ? error.message : "Failed to archive extraction schema.");
@@ -944,11 +1155,38 @@ export default function ExtractionSchemasPage() {
                 samplePreview={samplePreview}
                 requestSampleUrl={requestSampleUrl}
                 onRefreshSamplePreview={() => setSamplePreviewRefresh((n) => n + 1)}
+                isDirty={isDirty}
+                allowNoDocumentType={allowNoDocumentType}
                 onRunExtraction={handleRunExtraction}
                 canonicalKeySuggestions={canonicalKeySuggestions}
                 analyticsGroupSuggestions={analyticsGroupSuggestions}
                 onRegisterCanonicalKey={registerCanonicalKey}
             />
+            <AlertDialog
+                open={discardPrompt !== null || leaveBlocker.state === "blocked"}
+                onOpenChange={(open) => {
+                    if (open) return;
+                    setDiscardPrompt(null);
+                    // Keep editing (or Escape) stays on this page. Discard changes has already let the navigation go.
+                    if (!discardConfirmedRef.current && leaveBlocker.state === "blocked") leaveBlocker.reset();
+                    discardConfirmedRef.current = false;
+                }}
+            >
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            Your changes to {formState.name.trim() || "this schema"} have not been saved.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>Keep editing</AlertDialogCancel>
+                        <AlertDialogAction variant="destructive" onClick={confirmDiscard}>
+                            Discard changes
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
             <AlertDialog
                 open={tourPrompt !== null}
                 onOpenChange={onTourPromptOpenChange}
@@ -1028,4 +1266,18 @@ export default function ExtractionSchemasPage() {
             </Dialog>
         </>
     );
+}
+
+/** The parts of the form an admin edits. Status is left out because Activate and Archive save it straight away. */
+function formSnapshot(form: ExtractionSchemaPayload): string {
+    return JSON.stringify({
+        name: form.name,
+        version_label: form.version_label ?? "",
+        effective_date: form.effective_date ?? "",
+        description: form.description ?? "",
+        document_type_id: form.document_type_id ?? null,
+        generation_prompt: form.generation_prompt ?? "",
+        fields_json: form.fields_json,
+        sample_file_key: form.sample_file_key ?? null,
+    });
 }
