@@ -1,13 +1,14 @@
-import { useState, useMemo } from "react";
-import { Archive, CheckCircle2, Plus, Search, ChevronDown } from "lucide-react";
+import { useEffect, useRef, useState, useMemo } from "react";
+import { Archive, CheckCircle2, Eye, Plus, Search, ChevronDown } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { statusLabel } from "@/lib/schema-utils";
-import type { ExtractionSchemaRecord } from "@/types/extractionSchema";
+import type { ExtractionSchemaRecord, ExtractionSchemaSampleUrlResponse } from "@/types/extractionSchema";
 
 interface SchemaSidebarProps {
     schemas: ExtractionSchemaRecord[];
@@ -17,6 +18,7 @@ interface SchemaSidebarProps {
     onArchive: (schemaId: string) => void;
     onNewSchema: () => void;
     isActionPending: boolean;
+    requestSampleUrl: (schemaId: string) => Promise<ExtractionSchemaSampleUrlResponse>;
 }
 
 const ITEMS_PER_PAGE = 10;
@@ -38,8 +40,54 @@ export default function SchemaSidebar({
     onArchive,
     onNewSchema,
     isActionPending,
+    requestSampleUrl,
 }: SchemaSidebarProps) {
     const [statusFilter, setStatusFilter] = useState<StatusTab>("all");
+    // The sample of the schema whose preview is open. The signed link is requested when the preview opens.
+    const [preview, setPreview] = useState<{ schema: ExtractionSchemaRecord; url: string | null; error: string } | null>(null);
+
+    // A new link is asked for each time the dialog opens. It is not renewed on a timer while the dialog is open:
+    // a new link would reload the PDF and lose the admin's page, and content that has loaded no longer needs it.
+    const previewOpenForRef = useRef<string | null>(null);
+    // An image whose link has run out fails to load, and asks for a new link. Only once until an image loads:
+    // every link is new, so a sample that is gone for good would otherwise ask again and again.
+    const retriedRef = useRef(false);
+
+    const loadPreview = async (schema: ExtractionSchemaRecord) => {
+        try {
+            const link = await requestSampleUrl(schema.id);
+            // The admin may have closed the dialog, or opened another sample, while the request was running.
+            if (previewOpenForRef.current !== schema.id) return;
+            setPreview((current) => (current?.schema.id === schema.id ? { schema, url: link.url, error: "" } : current));
+        } catch (error) {
+            if (previewOpenForRef.current !== schema.id) return;
+            const message = error instanceof Error ? error.message : "Could not load the sample.";
+            setPreview((current) => (current?.schema.id === schema.id ? { schema, url: null, error: message } : current));
+        }
+    };
+
+    const openPreview = (schema: ExtractionSchemaRecord) => {
+        previewOpenForRef.current = schema.id;
+        retriedRef.current = false;
+        setPreview({ schema, url: null, error: "" });
+        void loadPreview(schema);
+    };
+
+    const closePreview = () => {
+        previewOpenForRef.current = null;
+        setPreview(null);
+    };
+
+    const onPreviewImageError = () => {
+        if (!preview?.url || retriedRef.current) return;
+        retriedRef.current = true;
+        void loadPreview(preview.schema);
+    };
+
+    useEffect(() => () => {
+        previewOpenForRef.current = null;
+    }, []);
+
     const [searchQuery, setSearchQuery] = useState("");
     const [visibleCount, setVisibleCount] = useState(ITEMS_PER_PAGE);
 
@@ -161,6 +209,17 @@ export default function SchemaSidebar({
                                             className="flex items-center gap-1 opacity-60 hover:opacity-100 transition"
                                             onClick={(e) => e.stopPropagation()}
                                         >
+                                            {schema.has_sample && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openPreview(schema)}
+                                                    aria-label={`Preview sample for ${schema.name}`}
+                                                    title="Preview sample"
+                                                    className="text-slate-400 hover:text-primary p-1 cursor-pointer transition"
+                                                >
+                                                    <Eye className="h-3.5 w-3.5" />
+                                                </button>
+                                            )}
                                             {schema.status !== "active" && (
                                                 <button
                                                     onClick={() => onActivate(schema.id)}
@@ -200,6 +259,30 @@ export default function SchemaSidebar({
                     </div>
                 )}
             </Card>
+            <Dialog open={preview !== null} onOpenChange={(open) => { if (!open) closePreview(); }}>
+                <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-4xl">
+                    <DialogHeader>
+                        <DialogTitle>Sample for {preview?.schema.name}</DialogTitle>
+                        <DialogDescription>
+                            {preview?.schema.source_file_name || "Uploaded sample"}. The preview link expires after 15 minutes.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="h-[70vh] overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
+                        {preview?.error ? (
+                            <p className="p-4 text-sm text-destructive">{preview.error}</p>
+                        ) : null}
+                        {preview && !preview.url && !preview.error ? (
+                            <p className="p-4 text-sm text-slate-500">Loading the sample…</p>
+                        ) : null}
+                        {preview?.url && preview.schema.sample_content_type?.startsWith("image/") ? (
+                            <img src={preview.url} alt={`Sample for ${preview.schema.name}`} onError={onPreviewImageError} onLoad={() => (retriedRef.current = false)} className="h-full w-full object-contain" />
+                        ) : null}
+                        {preview?.url && !preview.schema.sample_content_type?.startsWith("image/") ? (
+                            <iframe title={`Sample for ${preview.schema.name}`} src={preview.url} className="h-full w-full" />
+                        ) : null}
+                    </div>
+                </DialogContent>
+            </Dialog>
         </div>
     );
 }

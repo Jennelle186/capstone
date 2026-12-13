@@ -259,6 +259,30 @@ export function removeSchemaField(schema: Record<string, unknown>, field: Extrac
     return nextSchema;
 }
 
+/** A copy of a field's JSON schema entry, or null when the schema has none for it. */
+export function takeSchemaFieldNode(
+    schema: Record<string, unknown>,
+    field: ExtractionSchemaField,
+): Record<string, unknown> | null {
+    const fieldPath = normalizeFieldKey(field.key);
+    if (!fieldPath) return null;
+    // removeSchemaNode works on a copy here, so the schema passed in is not changed.
+    return removeSchemaNode(cloneSchema(schema), fieldPath);
+}
+
+/** Puts back a field entry taken with takeSchemaFieldNode, for example when a removed field is restored. */
+export function restoreSchemaField(
+    schema: Record<string, unknown>,
+    field: ExtractionSchemaField,
+    node: Record<string, unknown>,
+): Record<string, unknown> {
+    const fieldPath = normalizeFieldKey(field.key);
+    if (!fieldPath) return schema;
+    const nextSchema = cloneSchema(schema);
+    putSchemaNode(nextSchema, fieldPath, cloneSchema(node), field.required);
+    return nextSchema;
+}
+
 export function buildJsonSchema(fields: ExtractionSchemaField[]): Record<string, unknown> {
     const schema: Record<string, unknown> = {
         type: "object",
@@ -294,6 +318,8 @@ export function preparePayload(form: ExtractionSchemaPayload): ExtractionSchemaP
             ...field,
             key: normalizeFieldKey(field.key),
             description: field.description.trim(),
+            // A stray space would split one analytics group into two, so trim the saved value too.
+            analytics_group: field.analytics_group?.trim() || null,
         }))
         .filter((field) => field.key);
 
@@ -372,4 +398,24 @@ export function computeFieldValue(
     }
 
     return result.toFixed(2);
+}
+
+/** Saved analytics groups plus the groups already set on fields of this schema, trimmed, sorted and without duplicates. */
+export function mergeGroupSuggestions(
+    saved: string[],
+    fields: { analytics_group?: string | null }[],
+): string[] {
+    const fromFields = fields.map((f) => f.analytics_group ?? "");
+    const all = [...saved, ...fromFields]
+        .map((g) => g.trim())
+        .filter((g) => g.length > 0);
+    return Array.from(new Set(all)).sort();
+}
+
+/**
+ * Whether a signed sample link has run out, or will within half a minute. The margin leaves time to load the
+ * file before the link stops working.
+ */
+export function sampleLinkExpired(expiresAt: number | undefined, now = Date.now()): boolean {
+    return expiresAt !== undefined && now >= expiresAt - 30_000;
 }

@@ -8,6 +8,8 @@ import type {
     ExtractionSchemaField,
     ExtractionSchemaPayload,
     ExtractionSchemaRecord,
+  ExtractionSchemaSampleUrlResponse,
+  SamplePreviewState,
 } from "@/types/extractionSchema";
 import SandboxTestingView from "./SandboxTestingView";
 import SchemaBuilderView from "./SchemaBuilderView";
@@ -26,6 +28,7 @@ interface ExtractionLayoutProps {
     isGenerating: boolean;
     isActionPending: boolean;
     formError: string;
+    generateError: string;
     isExtracting?: boolean;
     sandboxResponse?: unknown;
     onSchemaSelect: (schemaId: string) => void;
@@ -49,6 +52,12 @@ interface ExtractionLayoutProps {
     canonicalKeySuggestions?: CanonicalKeyItem[];
     analyticsGroupSuggestions?: string[];
     onRegisterCanonicalKey?: (payload: CanonicalKeyRegistrationPayload) => Promise<CanonicalKeyItem>;
+    onClearGenerateError?: () => void;
+    samplePreview?: SamplePreviewState;
+    requestSampleUrl: (schemaId: string) => Promise<ExtractionSchemaSampleUrlResponse>;
+    onRefreshSamplePreview?: () => void;
+    isDirty?: boolean;
+    allowNoDocumentType?: boolean;
 }
 
 export default function ExtractionLayout(props: ExtractionLayoutProps) {
@@ -82,7 +91,10 @@ export default function ExtractionLayout(props: ExtractionLayoutProps) {
                     <Button
                         variant={activeTab === "builder" ? "default" : "outline"}
                         size="sm"
-                        onClick={() => setActiveTab("builder")}
+                        onClick={() => {
+                            // The generation banner lives in the Builder, so it stays there and shows again on return.
+                            setActiveTab("builder");
+                        }}
                         className="rounded-xl px-4 cursor-pointer"
                     >
                         <Wrench className="h-4 w-4 mr-1.5" /> Schema Builder
@@ -91,7 +103,11 @@ export default function ExtractionLayout(props: ExtractionLayoutProps) {
                         variant={activeTab === "sandbox" ? "default" : "outline"}
                         size="sm"
                         data-tour="schema-live-test"
-                        onClick={() => setActiveTab("sandbox")}
+                        onClick={() => {
+                            // Leaving the Builder clears its banner. An error shown on return happened while the Sandbox was open.
+                            if (activeTab === "builder") props.onClearGenerateError?.();
+                            setActiveTab("sandbox");
+                        }}
                         className="rounded-xl px-4 cursor-pointer"
                     >
                         <Play className="h-4 w-4 mr-1.5" /> Live File Testing
@@ -109,6 +125,7 @@ export default function ExtractionLayout(props: ExtractionLayoutProps) {
                         onArchive={props.onArchive}
                         onNewSchema={props.onNewSchema}
                         isActionPending={props.isActionPending}
+                        requestSampleUrl={props.requestSampleUrl}
                     />
                 </div>
 
@@ -123,6 +140,11 @@ export default function ExtractionLayout(props: ExtractionLayoutProps) {
                             isGenerating={props.isGenerating}
                             isActionPending={props.isActionPending}
                             formError={props.formError}
+                            generateError={props.generateError}
+                            samplePreview={props.samplePreview}
+                            onRefreshSamplePreview={props.onRefreshSamplePreview}
+                            isDirty={props.isDirty}
+                            allowNoDocumentType={props.allowNoDocumentType}
                             maximized={builderMaximized}
                             onToggleMaximize={() => setBuilderMaximized(!builderMaximized)}
                             onFormStatePatch={props.onFormStatePatch}

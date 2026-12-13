@@ -37,17 +37,18 @@ export default function FieldOptionEditor({
     };
 
     return (
-        <div className="space-y-1.5 mt-2">
-            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Options</p>
+        <div className="space-y-1.5">
+            <p className="text-xs font-medium text-muted-foreground">Options</p>
             {currentOptions.length > 0 && (
                 <div className="flex flex-wrap gap-1">
                     {currentOptions.map((opt, i) => (
-                        <Badge key={opt.value} variant="secondary" className="gap-1 pr-1 text-[10px]">
+                        <Badge key={opt.value} variant="secondary" className="h-6 gap-1 pr-1 text-xs">
                             {opt.label}
                             <button
                                 type="button"
                                 onClick={() => removeOption(i)}
                                 disabled={readOnly}
+                                aria-label={`Remove option ${opt.label}`}
                                 className="text-muted-foreground hover:text-destructive disabled:opacity-30 disabled:pointer-events-none"
                             >
                                 <X className="h-3 w-3" />
@@ -57,7 +58,7 @@ export default function FieldOptionEditor({
                 </div>
             )}
             {showAdvanced ? (
-                <div className="space-y-2 pt-2 border-t border-slate-200">
+                <div className="max-w-xl space-y-2 pt-2 border-t border-slate-200">
                     <div className="grid grid-cols-2 gap-2">
                         <Input
                             placeholder="Display Label (e.g., First Year Student)"
@@ -86,8 +87,9 @@ export default function FieldOptionEditor({
                     </Button>
                 </div>
             ) : (
-                <div className="flex items-center gap-1.5">
+                <div className="flex max-w-md items-center gap-1.5">
                     <Input
+                        aria-label="New option"
                         placeholder="Type option and press Enter (e.g., Regular, Probational)"
                         value={newLabel}
                         onChange={(e) => setNewLabel(e.target.value)}
@@ -100,6 +102,7 @@ export default function FieldOptionEditor({
                         variant="outline"
                         size="icon"
                         className="h-8 w-8 shrink-0"
+                        aria-label="Add option"
                         onClick={addOption}
                         disabled={readOnly}
                     >
@@ -110,7 +113,7 @@ export default function FieldOptionEditor({
             <button
                 type="button"
                 onClick={() => setShowAdvanced(!showAdvanced)}
-                className="text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+                className="text-xs text-muted-foreground hover:text-foreground transition-colors"
             >
                 {showAdvanced ? "Hide advanced" : "Show advanced (separate label/value)"}
             </button>
