@@ -4,10 +4,10 @@ import asyncio
 import hashlib
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from pydantic import ValidationError
 from sqlalchemy import desc, select
 from sqlalchemy.orm import selectinload
@@ -30,6 +30,7 @@ from ...schemas.forms import (
     FormGenerateResponse,
     FormResponse,
     FormUpdate,
+    SyncSchemaExpected,
     SyncSchemaResponse,
 )
 from ...services.activity_log import diff_values, plain, record_activity
@@ -364,9 +365,19 @@ async def sync_form_schema(
     form_id: UUID,
     current_user: dict = Depends(require_admin),
     db: SessionDep = None,
+    dry_run: Annotated[bool, Query()] = False,
+    expected: Annotated[SyncSchemaExpected | None, Body()] = None,
 ):
     """Sync the form's field keys into its linked extraction schema, preserving
-    analytics metadata and blocking dependency-referenced removals."""
+    analytics metadata and blocking dependency-referenced removals.
+
+    With ``dry_run``, nothing is saved: the response lists what a sync would change, so the admin can
+    confirm it first. The schema may be the active one that new submissions use.
+
+    With ``expected`` (the changes from that preview), the sync is applied only if it would make exactly
+    those changes. Otherwise nothing is saved and a 409 returns the new preview, so a change the admin
+    never saw, such as a field another admin removed in the meantime, is not applied.
+    """
     form = (
         await db.execute(
             select(Form)
@@ -386,6 +397,28 @@ async def sync_form_schema(
 
     form_fields = document_to_fields(form.document_json or {})
     result = diff_and_merge_schema_fields(form_fields, schema.fields_json or [])
+    raw_status = getattr(schema, "status", None)
+    schema_status = getattr(raw_status, "value", raw_status) or ""
+    preview = SyncSchemaResponse(
+        added=result["added"],
+        updated=result["updated"],
+        removed=result["removed"],
+        blocked_removals=result["blocked_removals"],
+        schema_id=schema.id,
+        schema_name=schema.name,
+        schema_status=str(schema_status),
+        dry_run=True,
+    )
+    if dry_run:
+        return preview
+    if expected is not None and not _same_sync_changes(expected, result):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "The form or its schema changed since the preview. Review the changes again.",
+                "preview": preview.model_dump(mode="json"),
+            },
+        )
     schema.fields_json = result["fields"]
     if result["added"] or result["updated"] or result["removed"]:
         await record_activity(
@@ -411,6 +444,17 @@ async def sync_form_schema(
         updated=result["updated"],
         removed=result["removed"],
         blocked_removals=result["blocked_removals"],
+        schema_id=schema.id,
+        schema_name=schema.name,
+        schema_status=str(schema_status),
+    )
+
+
+def _same_sync_changes(expected: SyncSchemaExpected, result: dict[str, Any]) -> bool:
+    """True when the sync would make exactly the previewed changes. Order does not matter."""
+    return all(
+        sorted(getattr(expected, name)) == sorted(result[name])
+        for name in ("added", "updated", "removed")
     )
 
 

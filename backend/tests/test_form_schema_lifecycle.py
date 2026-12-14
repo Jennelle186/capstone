@@ -599,3 +599,53 @@ async def test_sync_form_schema_requires_linked_schema() -> None:
 
     assert exc.value.status_code == 400
     assert "linked" in exc.value.detail.lower()
+
+
+# ── Sync preview lists exactly what a sync rewrites ─────────────────────
+
+
+def test_diff_reports_a_renamed_section_and_saves_the_new_title() -> None:
+    # Before the sync preview, every sync saved the merged fields, so a renamed form section reached the schema.
+    # The preview must report it, or the sync stops at "already in sync".
+    form_fields = [_form_field("a", section_title="Student Details")]
+    schema_fields = [_schema_field("a", "f1", section_title="Personal Info")]
+
+    result = diff_and_merge_schema_fields(form_fields, schema_fields)
+
+    assert result["updated"] == ["a"]
+    assert result["fields"][0]["section_title"] == "Student Details"
+    assert result["fields"][0]["id"] == "f1"
+
+
+def test_diff_reports_a_field_moved_to_another_section() -> None:
+    form_fields = [_form_field("a", section_id="s2", section_title="Section")]
+    schema_fields = [_schema_field("a", "f1", section_id="s1", section_title="Section")]
+
+    result = diff_and_merge_schema_fields(form_fields, schema_fields)
+
+    assert result["updated"] == ["a"]
+    assert result["fields"][0]["section_id"] == "s2"
+
+
+def test_diff_does_not_report_what_the_merge_keeps() -> None:
+    # A form field without the attribute leaves the schema's value in place, so nothing changes.
+    form_field = _form_field("a")
+    del form_field["options"]
+    schema_fields = [_schema_field("a", "f1", options=[{"value": "x", "label": "X"}])]
+
+    result = diff_and_merge_schema_fields([form_field], schema_fields)
+
+    assert result["updated"] == []
+    assert result["fields"][0]["options"] == [{"value": "x", "label": "X"}]
+
+
+def test_diff_keeps_analytics_metadata_when_only_the_section_changes() -> None:
+    form_fields = [_form_field("a", section_title="Renamed")]
+    schema_fields = [_schema_field("a", "f1", is_analytics=True, analytics_group="Demographics")]
+
+    result = diff_and_merge_schema_fields(form_fields, schema_fields)
+
+    merged = result["fields"][0]
+    assert result["updated"] == ["a"]
+    assert merged["is_analytics"] is True
+    assert merged["analytics_group"] == "Demographics"

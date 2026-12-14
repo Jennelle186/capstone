@@ -58,12 +58,27 @@ class DraftSchemaResponse(BaseModel):
     schema_name: str
 
 
+class SyncSchemaExpected(BaseModel):
+    """The changes the admin saw in the preview and confirmed. The sync is refused if it would now make
+    different changes, for example because the form was saved again in the meantime."""
+    added: list[str] = Field(default_factory=list)
+    updated: list[str] = Field(default_factory=list)
+    removed: list[str] = Field(default_factory=list)
+
+
 class SyncSchemaResponse(BaseModel):
     """Result of syncing a form's field keys into its linked extraction schema."""
     added: list[str] = Field(default_factory=list)
     updated: list[str] = Field(default_factory=list)
     removed: list[str] = Field(default_factory=list)
     blocked_removals: list[str] = Field(default_factory=list)
+    # The schema that was (or, for a dry run, would be) changed, so the admin can be told which one,
+    # and warned when it is the active schema that new submissions use.
+    schema_id: UUID | None = None
+    schema_name: str = ""
+    schema_status: str = ""
+    # True when nothing was saved: the response only shows what a sync would change.
+    dry_run: bool = False
 
 
 class FormGenerateRequest(BaseModel):

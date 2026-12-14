@@ -208,3 +208,15 @@ export interface FormFillResponse {
     document_json: FormDocument;
     submission: FormSubmissionRecord | null;
 }
+
+/** Result of POST /api/admin/forms/{id}/sync-schema. With dry_run, nothing was saved yet. */
+export interface SyncSchemaResult {
+    added: string[];
+    updated: string[];
+    removed: string[];
+    blocked_removals: string[];
+    schema_id?: string | null;
+    schema_name?: string;
+    schema_status?: string;
+    dry_run?: boolean;
+}

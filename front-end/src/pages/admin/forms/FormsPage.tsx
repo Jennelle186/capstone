@@ -11,6 +11,16 @@ import FormPaper from "@/components/admin/forms/FormPaper";
 import FormPrintRoot from "@/components/admin/forms/FormPrintRoot";
 import PageSettingsPanel from "@/components/admin/forms/PageSettingsPanel";
 import type { PrintMetrics } from "@/components/admin/forms/FormPrintDocument";
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -24,7 +34,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { fetchWithClerkAuth } from "@/lib/api";
 import { fieldsToBlocks, isPersistable, parseStructuredDocument, updatePageSettings } from "@/lib/formLayout";
 import type { DocumentTypeApiRecord } from "@/types/documentType";
-import type { FormPaperMode, FormRecord, FormUpdatePayload, StructuredFormDocument } from "@/types/form";
+import type { FormPaperMode, FormRecord, FormUpdatePayload, StructuredFormDocument, SyncSchemaResult } from "@/types/form";
 import type { LucideIcon } from "lucide-react";
 
 export default function FormsPage() {
@@ -43,6 +53,10 @@ export default function FormsPage() {
     const [createOpen, setCreateOpen] = useState(false);
     const [documentTypes, setDocumentTypes] = useState<DocumentTypeApiRecord[]>([]);
     const [printMetrics, setPrintMetrics] = useState<PrintMetrics | null>(null);
+    // What Sync fields would change, shown for confirmation before the linked schema is changed.
+    // changedNotice is set when a confirm was refused because the changes no longer matched the preview.
+    const [syncPreview, setSyncPreview] = useState<{ formId: string; result: SyncSchemaResult; changedNotice?: string } | null>(null);
+    const [isSyncing, setIsSyncing] = useState(false);
 
     // The guide shows the Create form dialog on its dialog steps, closes it on other steps and when it ends.
     // While the guide shows the dialog, a click outside it does not close it, so the guide panel stays usable.
@@ -191,15 +205,63 @@ export default function FormsPage() {
         }
     };
 
-    const handleSyncSchema = async () => {
-        if (!selectedForm) return;
-        try {
-            const res = await request(`/api/admin/forms/${selectedForm.id}/sync-schema`, { method: "POST" });
-            if (!res.ok) {
-                const detail = (await res.json().catch(() => null)) as { detail?: string } | null;
-                throw new Error(detail?.detail ?? `Sync failed (${res.status}).`);
+    // A dry run lists the changes. A confirm sends back the changes the admin saw, and the server applies the
+    // sync only if it would make exactly those changes.
+    const postSync = async (formId: string, confirmed: SyncSchemaResult | null): Promise<SyncSchemaResult> => {
+        const res = await request(
+            `/api/admin/forms/${formId}/sync-schema${confirmed ? "" : "?dry_run=true"}`,
+            confirmed
+                ? {
+                      method: "POST",
+                      body: JSON.stringify({
+                          added: confirmed.added,
+                          updated: confirmed.updated,
+                          removed: confirmed.removed,
+                      }),
+                  }
+                : { method: "POST" },
+        );
+        if (!res.ok) {
+            const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
+            const detail = body?.detail;
+            if (res.status === 409 && detail && typeof detail === "object" && "preview" in detail) {
+                const conflict = detail as { message?: string; preview: SyncSchemaResult };
+                throw new SyncChangedError(conflict.message ?? "The form changed since the preview.", conflict.preview);
             }
-            const result = (await res.json()) as { added: string[]; updated: string[]; removed: string[]; blocked_removals: string[] };
+            throw new Error(typeof detail === "string" ? detail : `Sync failed (${res.status}).`);
+        }
+        return (await res.json()) as SyncSchemaResult;
+    };
+
+    // Sync changes the linked schema, which may be the active one, so it first shows what would change.
+    const handleSyncSchema = async () => {
+        if (!selectedForm || isSyncing) return;
+        setIsSyncing(true);
+        try {
+            const preview = await postSync(selectedForm.id, null);
+            if (!preview.added.length && !preview.updated.length && !preview.removed.length) {
+                toast.success(
+                    preview.blocked_removals.length
+                        ? `Schema already in sync. ${preview.blocked_removals.length} field(s) are kept because other fields use them.`
+                        : "Schema already in sync.",
+                );
+                return;
+            }
+            setSyncPreview({ formId: selectedForm.id, result: preview });
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Failed to sync schema.");
+        } finally {
+            setIsSyncing(false);
+        }
+    };
+
+    const confirmSync = async () => {
+        const pending = syncPreview;
+        setSyncPreview(null);
+        if (!pending) return;
+        setIsSyncing(true);
+        try {
+            const result = await postSync(pending.formId, pending.result);
             const parts = [
                 result.added.length ? `${result.added.length} added` : null,
                 result.updated.length ? `${result.updated.length} updated` : null,
@@ -208,7 +270,19 @@ export default function FormsPage() {
             ].filter(Boolean);
             toast.success(parts.length ? `Schema synced: ${parts.join(", ")}.` : "Schema already in sync.");
         } catch (error) {
+            if (error instanceof SyncChangedError) {
+                const next = error.preview;
+                if (!next.added.length && !next.updated.length && !next.removed.length) {
+                    toast.info("The form changed since the preview, and the schema is now already in sync.");
+                    return;
+                }
+                // Nothing was saved. The dialog opens again with the changes as they are now.
+                setSyncPreview({ formId: pending.formId, result: next, changedNotice: error.message });
+                return;
+            }
             toast.error(error instanceof Error ? error.message : "Failed to sync schema.");
+        } finally {
+            setIsSyncing(false);
         }
     };
 
@@ -327,8 +401,8 @@ export default function FormsPage() {
                                     </span>
                                 )}
                                 {selectedForm.extraction_schema_id ? (
-                                    <Button variant="outline" size="sm" onClick={handleSyncSchema} className="gap-1.5" data-tour="forms-sync">
-                                        <RefreshCw className="h-3.5 w-3.5" />
+                                    <Button variant="outline" size="sm" onClick={() => void handleSyncSchema()} disabled={isSyncing} className="gap-1.5" data-tour="forms-sync">
+                                        {isSyncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                                         Sync fields
                                     </Button>
                                 ) : (
@@ -375,6 +449,77 @@ export default function FormsPage() {
                 onCreated={handleCreated}
                 preventOutsideClose={tourDialogOpen}
             />
+
+            <AlertDialog open={syncPreview !== null} onOpenChange={(open) => { if (!open) setSyncPreview(null); }}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>
+                            Update {syncPreview?.result.schema_name || "the linked schema"}?
+                        </AlertDialogTitle>
+                        <AlertDialogDescription>
+                            {syncPreview?.result.schema_status === "active"
+                                ? "This is the active schema. New submissions of this document type are extracted with it as soon as you sync."
+                                : "The linked extraction schema is changed to match this form's saved fields."}
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    {syncPreview?.changedNotice ? (
+                        <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                            {syncPreview.changedNotice} Nothing was saved. These are the changes now.
+                        </p>
+                    ) : null}
+                    {syncPreview ? <SyncChangeList result={syncPreview.result} /> : null}
+                    <p className="text-xs text-muted-foreground">Sync uses the form as last saved. Save first to include newer edits.</p>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogAction
+                            variant={syncPreview?.result.removed.length ? "destructive" : "default"}
+                            onClick={() => void confirmSync()}
+                        >
+                            Sync fields
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+        </div>
+    );
+}
+
+/** A confirmed sync was refused because it would no longer make the previewed changes. */
+class SyncChangedError extends Error {
+    readonly preview: SyncSchemaResult;
+
+    constructor(message: string, preview: SyncSchemaResult) {
+        super(message);
+        this.name = "SyncChangedError";
+        this.preview = preview;
+    }
+}
+
+function SyncChangeList({ result }: { result: SyncSchemaResult }) {
+    const groups: { title: string; keys: string[]; tone: string }[] = [
+        { title: "Added to the schema", keys: result.added, tone: "text-emerald-700" },
+        { title: "Updated (label, type, options or section)", keys: result.updated, tone: "text-slate-700" },
+        { title: "Removed from the schema", keys: result.removed, tone: "text-destructive" },
+        { title: "Kept, because other fields use them", keys: result.blocked_removals, tone: "text-muted-foreground" },
+    ];
+    return (
+        <div className="max-h-64 space-y-3 overflow-y-auto text-sm">
+            {groups
+                .filter((group) => group.keys.length > 0)
+                .map((group) => (
+                    <div key={group.title}>
+                        <p className={`font-medium ${group.tone}`}>
+                            {group.title} ({group.keys.length})
+                        </p>
+                        <ul className="mt-1 flex flex-wrap gap-1">
+                            {group.keys.map((key) => (
+                                <li key={key} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                                    {key}
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                ))}
         </div>
     );
 }

@@ -843,7 +843,7 @@ export const TOURS: Record<string, TourContent> = {
         id: "sync",
         target: "forms-sync",
         title: "Sync fields",
-        body: "Sync fields works on a form that is linked to an extraction schema. It compares the form's fields with the schema: new fields are added to the schema, changed labels or types are updated, and fields the form no longer has are removed. Analytics fields and fields that a computed field uses are kept. Sync changes the schema straight away.",
+        body: "Sync fields works on a form that is linked to an extraction schema. It compares the form's fields with the schema: new fields are added to the schema, changed labels or types are updated, and fields the form no longer has are removed. Analytics fields and fields that a computed field uses are kept. Sync first lists the changes, and changes the schema only after you confirm.",
         tip: "Sync fields only appears for a form that is linked to a schema. Use it after you change the form's fields.",
         example: EXAMPLE_FORM_SYNC,
       },

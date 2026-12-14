@@ -20,11 +20,17 @@ from .activity_log import plain, record_activity
 from .form_document import document_to_fields
 
 
+# The schema-field attributes a sync copies from the form. Everything else (id, analytics and computation
+# metadata) is kept from the schema.
+_SYNCED_ATTRS = ("type", "description", "required", "ui_component", "options", "section_id", "section_title")
+
+
 def _field_shape_changed(schema_field: dict[str, Any], form_field: dict[str, Any]) -> bool:
-    for attr in ("type", "description", "required", "ui_component", "options"):
-        if schema_field.get(attr) != form_field.get(attr):
-            return True
-    return False
+    """True when syncing would change the schema field. Compared on the merge result, so the sync preview
+    lists exactly the fields a sync rewrites, including a field moved to another section or a renamed
+    section."""
+    merged = _merge_field(schema_field, form_field)
+    return any(merged.get(attr) != schema_field.get(attr) for attr in _SYNCED_ATTRS)
 
 
 def _merge_field(schema_field: dict[str, Any], form_field: dict[str, Any]) -> dict[str, Any]:
