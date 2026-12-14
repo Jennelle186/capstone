@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 
 import FormsPage from "@/pages/admin/forms/FormsPage";
@@ -62,10 +62,16 @@ function syncCalls() {
 }
 
 // confirmResponses: what each confirm (non-dry-run sync) returns, in order. By default it succeeds.
-function installApi(preview: SyncSchemaResult, confirmResponses: Response[] = []) {
+// saveStatus: the status the form save (PATCH) answers with.
+function installApi(preview: SyncSchemaResult, confirmResponses: Response[] = [], saveStatus = 200) {
     mockFetch.mockImplementation(async (path: string, _token: string, init?: RequestInit) => {
         const method = init?.method ?? "GET";
         if (path === "/api/admin/forms" && method === "GET") return jsonResponse([LINKED_FORM]);
+        if (path === "/api/admin/forms/form-1" && method === "PATCH") {
+            if (saveStatus !== 200) return jsonResponse({ detail: "save failed" }, saveStatus);
+            const sent = JSON.parse(init?.body as string) as { document_json: unknown };
+            return jsonResponse({ ...LINKED_FORM, document_json: sent.document_json });
+        }
         if (path.startsWith("/api/admin/forms/form-1/sync-schema") && method === "POST") {
             if (path.includes("dry_run=true")) return jsonResponse(preview);
             return confirmResponses.shift() ?? jsonResponse({ ...preview, dry_run: false });
@@ -180,4 +186,216 @@ describe("FormsPage Sync fields", () => {
         const confirms = mockFetch.mock.calls.filter(([path]) => path === "/api/admin/forms/form-1/sync-schema");
         expect(JSON.parse(confirms[1][2].body as string).removed).toEqual(["general_average", "student_lrn"]);
     });
+
 });
+
+describe("FormsPage Sync fields with unsaved edits", () => {
+    beforeEach(() => {
+        mockFetch.mockReset();
+        Object.values(mockToast).forEach((fn) => fn.mockReset());
+    });
+
+    afterEach(() => {
+        cleanup();
+    });
+
+    function saveCalls() {
+        return mockFetch.mock.calls.filter(([path, , init]) => path === "/api/admin/forms/form-1" && init?.method === "PATCH");
+    }
+
+    async function editTitle() {
+        const syncButton = await openLinkedForm();
+        fireEvent.change(screen.getByPlaceholderText("Form title"), { target: { value: "Admission Form 2027" } });
+        return syncButton;
+    }
+
+    it("offers to save first instead of syncing the old saved form", async () => {
+        installApi(PREVIEW);
+        fireEvent.click(await editTitle());
+
+        const prompt = await screen.findByRole("alertdialog");
+        expect(within(prompt).getByText("Save your changes first?")).toBeTruthy();
+        expect(syncCalls()).toEqual([]);
+        expect(saveCalls()).toHaveLength(0);
+        expect(mockToast.success).not.toHaveBeenCalledWith("Schema already in sync.");
+    });
+
+    it("cancelling saves nothing and syncs nothing", async () => {
+        installApi(PREVIEW);
+        fireEvent.click(await editTitle());
+        fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+
+        await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+        expect(saveCalls()).toHaveLength(0);
+        expect(syncCalls()).toEqual([]);
+    });
+
+    it("Save and sync saves the edits, then previews the sync of the saved form", async () => {
+        installApi(PREVIEW);
+        fireEvent.click(await editTitle());
+        fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Save and sync" }));
+
+        await waitFor(() => expect(syncCalls()).toEqual(["/api/admin/forms/form-1/sync-schema?dry_run=true"]));
+        const sent = JSON.parse(saveCalls()[0][2]!.body as string) as { document_json: { title: string } };
+        expect(sent.document_json.title).toBe("Admission Form 2027");
+        expect(await screen.findByText("Update Report Card v1?")).toBeTruthy();
+        // The save came before the preview.
+        const order = mockFetch.mock.calls.map(([path, , init]) => `${init?.method ?? "GET"} ${path}`);
+        expect(order.indexOf("PATCH /api/admin/forms/form-1")).toBeLessThan(
+            order.indexOf("POST /api/admin/forms/form-1/sync-schema?dry_run=true"),
+        );
+    });
+
+    it("does not sync when the save fails", async () => {
+        installApi(PREVIEW, [], 500);
+        fireEvent.click(await editTitle());
+        fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Save and sync" }));
+
+        await waitFor(() => expect(mockToast.error).toHaveBeenCalled());
+        expect(syncCalls()).toEqual([]);
+    });
+
+    it("syncs straight away once the edits are saved", async () => {
+        installApi(PREVIEW);
+        const syncButton = await editTitle();
+        fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+        await waitFor(() => expect(mockToast.success).toHaveBeenCalledWith("Form saved."));
+
+        fireEvent.click(syncButton);
+
+        expect(await screen.findByText("Update Report Card v1?")).toBeTruthy();
+        expect(screen.queryByText("Save your changes first?")).toBeNull();
+    });
+
+    it("leaves another form alone when it is opened while a save is still running", async () => {
+        const OTHER_FORM = { ...LINKED_FORM, id: "form-2", name: "Report Card Form", extraction_schema_id: "schema-2" } as FormRecord;
+        let finishSave: (response: Response) => void = () => {};
+        mockFetch.mockImplementation(async (path: string, _token: string, init?: RequestInit) => {
+            const method = init?.method ?? "GET";
+            if (path === "/api/admin/forms" && method === "GET") return jsonResponse([LINKED_FORM, OTHER_FORM]);
+            if (path === "/api/admin/forms/form-1" && method === "PATCH") {
+                const sent = JSON.parse(init?.body as string) as { document_json: unknown };
+                return new Promise<Response>((resolve) => {
+                    finishSave = () => resolve(jsonResponse({ ...LINKED_FORM, document_json: sent.document_json }));
+                });
+            }
+            if (path.includes("/sync-schema")) return jsonResponse(PREVIEW);
+            if (path.startsWith("/api/admin/document-types")) return jsonResponse([]);
+            return jsonResponse({ detail: "not mocked" }, 404);
+        });
+
+        fireEvent.click(await editTitle());
+        fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Save and sync" }));
+        await waitFor(() => expect(saveCalls()).toHaveLength(1));
+
+        // Form B is opened before form A's save finishes.
+        fireEvent.click(screen.getByText("Report Card Form"));
+        await act(async () => {
+            finishSave(jsonResponse({}));
+        });
+        await waitFor(() => expect(mockToast.success).toHaveBeenCalledWith("Form saved."));
+
+        // Form A's sync did not go ahead, and form B is shown as it was opened, with no unsaved changes.
+        expect(syncCalls()).toEqual([]);
+        expect((screen.getByPlaceholderText("Form title") as HTMLInputElement).value).toBe("Untitled Form");
+        fireEvent.click(screen.getByRole("button", { name: "Sync fields" }));
+        expect(await screen.findByText("Update Report Card v1?")).toBeTruthy();
+        expect(screen.queryByText("Save your changes first?")).toBeNull();
+        expect(syncCalls()).toEqual(["/api/admin/forms/form-2/sync-schema?dry_run=true"]);
+    });
+
+    /** A save that waits until finishSave is called. */
+    function installSlowSave(forms: FormRecord[] = [LINKED_FORM]) {
+        const pending: { finish: () => void } = { finish: () => {} };
+        mockFetch.mockImplementation(async (path: string, _token: string, init?: RequestInit) => {
+            const method = init?.method ?? "GET";
+            if (path === "/api/admin/forms" && method === "GET") return jsonResponse(forms);
+            if (path === "/api/admin/forms/form-1" && method === "PATCH") {
+                const sent = JSON.parse(init?.body as string) as { document_json: unknown };
+                return new Promise<Response>((resolve) => {
+                    pending.finish = () => resolve(jsonResponse({ ...LINKED_FORM, document_json: sent.document_json }));
+                });
+            }
+            if (path.includes("/sync-schema")) return jsonResponse(PREVIEW);
+            if (path.startsWith("/api/admin/document-types")) return jsonResponse([]);
+            return jsonResponse({ detail: "not mocked" }, 404);
+        });
+        return pending;
+    }
+
+    it("shows the saved copy when the same form is opened again while it saves", async () => {
+        const pending = installSlowSave();
+        fireEvent.click(await editTitle());
+        fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Save and sync" }));
+        await waitFor(() => expect(saveCalls()).toHaveLength(1));
+
+        // Reopened from the list, which still has the copy from before the save.
+        fireEvent.click(screen.getByText("Admission Form"));
+        expect((screen.getByPlaceholderText("Form title") as HTMLInputElement).value).toBe("Untitled Form");
+        await act(async () => {
+            pending.finish();
+        });
+
+        await waitFor(() =>
+            expect((screen.getByPlaceholderText("Form title") as HTMLInputElement).value).toBe("Admission Form 2027"),
+        );
+        expect(syncCalls()).toEqual([]);
+        // The saved copy is shown with no unsaved changes, so Sync goes straight to the preview.
+        fireEvent.click(screen.getByRole("button", { name: "Sync fields" }));
+        expect(await screen.findByText("Update Report Card v1?")).toBeTruthy();
+        expect(screen.queryByText("Save your changes first?")).toBeNull();
+    });
+
+    it("asks again instead of syncing when the form is edited while it saves", async () => {
+        const pending = installSlowSave();
+        fireEvent.click(await editTitle());
+        fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Save and sync" }));
+        await waitFor(() => expect(saveCalls()).toHaveLength(1));
+
+        fireEvent.change(screen.getByPlaceholderText("Form title"), { target: { value: "Admission Form 2028" } });
+        await act(async () => {
+            pending.finish();
+        });
+
+        expect(await screen.findByText("Save your changes first?")).toBeTruthy();
+        expect(syncCalls()).toEqual([]);
+    });
+
+    it("Sync saved version previews the saved form and keeps the edits unsaved", async () => {
+        installApi(PREVIEW);
+        fireEvent.click(await editTitle());
+        fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Sync saved version" }));
+
+        expect(await screen.findByText("Update Report Card v1?")).toBeTruthy();
+        expect(saveCalls()).toHaveLength(0);
+        expect((screen.getByPlaceholderText("Form title") as HTMLInputElement).value).toBe("Admission Form 2027");
+    });
+
+    it("still lets the saved version be synced when the edits cannot be saved", async () => {
+        const withUnresolved = {
+            ...LINKED_FORM,
+            document_json: {
+                ...LINKED_FORM.document_json,
+                sections: [
+                    {
+                        id: "s1",
+                        heading: "General",
+                        fields: [],
+                        blocks: [{ type: "unresolved_field", id: "u1", field_key: "invented", label: "Invented" }],
+                    },
+                ],
+            },
+        } as FormRecord;
+        installSlowSave([withUnresolved]);
+        fireEvent.click(await editTitle());
+
+        const prompt = await screen.findByRole("alertdialog");
+        expect(prompt.textContent).toContain("cannot be saved yet");
+        expect(within(prompt).queryByRole("button", { name: "Save and sync" })).toBeNull();
+        fireEvent.click(within(prompt).getByRole("button", { name: "Sync saved version" }));
+
+        expect(await screen.findByText("Update Report Card v1?")).toBeTruthy();
+        expect(saveCalls()).toHaveLength(0);
+    });
+});
+

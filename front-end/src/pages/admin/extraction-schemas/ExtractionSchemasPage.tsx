@@ -1129,7 +1129,14 @@ export default function ExtractionSchemasPage() {
             setSandboxResponse(result);
             const detectedTypeId = result.classification.document_type_id;
             const schemaTypeId = result.schema_info?.document_type_id;
-            if (detectedTypeId && schemaTypeId && detectedTypeId !== schemaTypeId) {
+            if (result.extraction_failed) {
+                // A failed request, not a schema that found nothing.
+                toast.error("The fields could not be read from the file. Run the test again.");
+            } else if (result.classification.failed && !result.schema_info) {
+                toast.error("The file could not be classified, so no schema was used. Run the test again.");
+            } else if (result.classification.failed) {
+                toast.warning("The fields were read, but the document type could not be checked.");
+            } else if (detectedTypeId && schemaTypeId && detectedTypeId !== schemaTypeId) {
                 // The results card explains the mismatch. A success toast would contradict it.
                 toast.warning("The test finished, but the file looks like a different document type.");
             } else if (result.fields.length > 0) {

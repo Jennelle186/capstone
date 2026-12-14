@@ -2124,6 +2124,38 @@ describe("ExtractionSchemasPage Live File Testing", () => {
         expect(toast.warning).toHaveBeenCalledWith("The test finished, but the file looks like a different document type.");
     });
 
+    it("reports a failed extraction as an error, not as no fields", async () => {
+        mockRun({ classification: {}, schema_info: { id: "s", name: "Admission Schema", source: "open" }, fields: [], extraction_failed: true });
+
+        await runTest();
+
+        expect(toast.error).toHaveBeenCalledWith("The fields could not be read from the file. Run the test again.");
+        expect(toast.warning).not.toHaveBeenCalled();
+        expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it("reports a failed classification with no schema used as an error", async () => {
+        mockRun({ classification: { failed: true }, schema_info: null, fields: [] });
+
+        await runTest();
+
+        expect(toast.error).toHaveBeenCalledWith("The file could not be classified, so no schema was used. Run the test again.");
+        expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it("warns when the fields were read but the classification failed", async () => {
+        mockRun({
+            classification: { failed: true },
+            schema_info: { id: "s", name: "Admission Schema", source: "open" },
+            fields: [{ key: "units_taken", label: "", type: "string", value: "21", confidence: 0.9 }],
+        });
+
+        await runTest();
+
+        expect(toast.warning).toHaveBeenCalledWith("The fields were read, but the document type could not be checked.");
+        expect(toast.success).not.toHaveBeenCalled();
+    });
+
     it("does not report success when no fields came back", async () => {
         mockRun({ classification: {}, schema_info: null, fields: [] });
 

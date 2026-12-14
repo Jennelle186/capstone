@@ -299,6 +299,16 @@ export default function SandboxTestingView({
                                             <p className="text-[10px] text-slate-500 italic line-clamp-2">{response.classification.reasoning}</p>
                                         )}
                                     </div>
+                                ) : response.classification.failed ? (
+                                    <div role="alert" className="p-3 rounded-xl border border-red-200 bg-red-50 flex items-start gap-2">
+                                        <AlertTriangle className="h-4 w-4 text-red-700 mt-0.5 shrink-0" />
+                                        <div>
+                                            <h5 className="text-[11px] font-bold text-red-950">Classification Failed</h5>
+                                            <p className="text-xs text-red-800 leading-normal">
+                                                The document type could not be checked because the request failed. Run the test again.
+                                            </p>
+                                        </div>
+                                    </div>
                                 ) : (
                                     <div className="p-3 rounded-xl border border-amber-100 bg-amber-50/30 flex items-start gap-2">
                                         <AlertTriangle className="h-4 w-4 text-amber-700 mt-0.5 shrink-0" />
@@ -354,7 +364,14 @@ export default function SandboxTestingView({
                                     <h5 className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                                         Extracted Fields ({response.fields.length})
                                     </h5>
-                                    {response.fields.length > 0 ? (
+                                    {response.extraction_failed ? (
+                                        <div role="alert" className="flex-1 flex items-center justify-center rounded-xl border border-red-200 bg-red-50 p-6">
+                                            <p className="text-xs text-red-800 text-center">
+                                                Extraction failed. The fields could not be read from this file, so this does not
+                                                mean the schema found nothing. Run the test again.
+                                            </p>
+                                        </div>
+                                    ) : response.fields.length > 0 ? (
                                         <div className="flex-1 overflow-auto rounded-xl border border-slate-200 bg-white max-h-80">
                                             <table className="w-full text-xs">
                                                 <thead className="bg-slate-50 sticky top-0">
@@ -389,9 +406,11 @@ export default function SandboxTestingView({
                                     ) : (
                                         <div className="flex-1 flex items-center justify-center rounded-xl border border-dashed border-slate-200 p-6">
                                             <p className="text-xs text-slate-400 text-center">
-                                                {response.classification.document_type_code && !response.schema_info
-                                                    ? "Activate a schema for this document type, or add fields in the Builder, to extract fields."
-                                                    : "No fields were extracted from the document."}
+                                                {response.classification.failed && !response.schema_info
+                                                    ? "No schema was used because the file could not be classified. Run the test again, or add fields in the Builder."
+                                                    : response.classification.document_type_code && !response.schema_info
+                                                      ? "Activate a schema for this document type, or add fields in the Builder, to extract fields."
+                                                      : "No fields were extracted from the document."}
                                             </p>
                                         </div>
                                     )}

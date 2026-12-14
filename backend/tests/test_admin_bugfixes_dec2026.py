@@ -479,3 +479,71 @@ async def test_sandbox_failure_does_not_show_the_internal_error_to_the_admin():
     assert "secret-project" not in exc.value.detail
     assert exc.value.detail == "The test could not be run. Try again, and if it keeps failing, check the server logs."
 
+
+
+# ---------- Live File Testing reports a failed Gemini call as a failure ----------
+
+def _failing(message="Vertex quota exceeded for project secret-project"):
+    from app.services.gcp_pipeline import GcpPipelineError
+
+    return MagicMock(side_effect=GcpPipelineError(message))
+
+
+async def _run_sandbox_with(db, *, classify, extract, fields_json=None):
+    with (
+        patch.object(sandbox_router, "upload_file_bytes", MagicMock()),
+        patch.object(sandbox_router, "delete_file", MagicMock()),
+        patch.object(sandbox_router, "classify_document", classify),
+        patch.object(sandbox_router, "extract_fields_from_document", extract),
+        patch.object(sandbox_router, "_admin_temp_prefix", return_value="tmp/"),
+    ):
+        return await sandbox_router.run_sandbox_extraction([_upload()], ADMIN, db, fields_json=fields_json)
+
+
+@pytest.mark.asyncio
+async def test_sandbox_flags_a_failed_extraction_without_its_error_text():
+    db = _sandbox_db()
+
+    response = await _run_sandbox_with(
+        db,
+        classify=MagicMock(return_value={"match": {}}),
+        extract=_failing(),
+        fields_json=json.dumps(GRADE_FIELDS[:2]),
+    )
+
+    assert response.extraction_failed is True
+    assert response.fields == []
+    assert "secret-project" not in response.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_sandbox_flags_a_failed_classification_separately_from_no_match():
+    failed = await _run_sandbox_with(
+        _sandbox_db(), classify=_failing(), extract=MagicMock(return_value={}), fields_json=json.dumps(GRADE_FIELDS[:1])
+    )
+    no_match = await _run_sandbox_with(
+        _sandbox_db(), classify=MagicMock(return_value={"match": {}}), extract=MagicMock(return_value={}), fields_json=json.dumps(GRADE_FIELDS[:1])
+    )
+
+    assert failed.classification.failed is True
+    assert no_match.classification.failed is False
+    # Extraction with the open schema still ran after the failed classification.
+    assert failed.extraction_failed is False
+    assert [f.key for f in failed.fields] == ["math_grade"]
+
+
+@pytest.mark.asyncio
+async def test_sandbox_success_and_no_schema_are_not_flagged_as_failures():
+    ok = await _run_sandbox_with(
+        _sandbox_db(),
+        classify=MagicMock(return_value={"match": {}}),
+        extract=MagicMock(return_value={"math_grade": {"value": "90", "confidence": 0.9}}),
+        fields_json=json.dumps(GRADE_FIELDS[:1]),
+    )
+    # A blank draft with no matching type: nothing to extract, which is not a failure.
+    extract = MagicMock()
+    nothing = await _run_sandbox_with(_sandbox_db(), classify=MagicMock(return_value={"match": {}}), extract=extract)
+
+    assert ok.extraction_failed is False and ok.classification.failed is False
+    assert nothing.extraction_failed is False and nothing.fields == []
+    extract.assert_not_called()

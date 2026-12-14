@@ -70,3 +70,37 @@ describe("SandboxTestingView document type warning", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });
+
+describe("SandboxTestingView failed requests", () => {
+  it("says extraction failed instead of showing an empty result", () => {
+    renderWith({ ...response({ schemaTypeId: "type-birth" }), fields: [], extraction_failed: true });
+
+    expect(screen.getByRole("alert").textContent).toContain("Extraction failed");
+    expect(screen.queryByText("No fields were extracted from the document.")).toBeNull();
+  });
+
+  it("says classification failed, not that the type was inconclusive", () => {
+    const failed = response({ detectedId: null, schemaTypeId: "type-report" });
+    renderWith({ ...failed, classification: { ...failed.classification, failed: true } });
+
+    expect(screen.getByText("Classification Failed")).toBeTruthy();
+    expect(screen.queryByText("Classification Inconclusive")).toBeNull();
+    // The open schema's results are still shown.
+    expect(screen.getByText("Days present")).toBeTruthy();
+  });
+
+  it("explains that no schema was used when classification failed for a blank draft", () => {
+    const failed = response({ detectedId: null });
+    renderWith({ ...failed, classification: { ...failed.classification, failed: true }, schema_info: null, fields: [] });
+
+    expect(screen.getByText(/No schema was used because the file could not be classified/)).toBeTruthy();
+  });
+
+  it("still shows an inconclusive classification as before when the request worked", () => {
+    renderWith({ ...response({ detectedId: null }), fields: [] });
+
+    expect(screen.getByText("Classification Inconclusive")).toBeTruthy();
+    expect(screen.getByText("No fields were extracted from the document.")).toBeTruthy();
+  });
+});
+
