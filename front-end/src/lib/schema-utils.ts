@@ -73,6 +73,17 @@ export function groupBySection(fields: ExtractionSchemaField[]): SectionGroup[] 
     return order.filter((k) => grouped[k]).map((k) => grouped[k]);
 }
 
+/**
+ * The fields in the order the builder shows them: fields with no section first, then each section's fields
+ * together, sections in the order they first appear. The builder numbers fields by their place in fields_json,
+ * and the schema is saved in that order, so keeping fields_json in this order makes the numbers, the screen,
+ * and the saved schema agree. Returns the same array when it is already in order.
+ */
+export function orderFieldsBySection(fields: ExtractionSchemaField[]): ExtractionSchemaField[] {
+    const ordered = groupBySection(fields).flatMap((group) => group.fields);
+    return ordered.every((field, index) => field === fields[index]) ? fields : ordered;
+}
+
 export function hasSchemaProperties(schema: Record<string, unknown>): boolean {
     const properties = getSchemaProperties(schema);
     return properties !== null && Object.keys(properties).length > 0;
@@ -313,7 +324,7 @@ export function getPreviewSchema(form: ExtractionSchemaPayload): Record<string, 
 }
 
 export function preparePayload(form: ExtractionSchemaPayload): ExtractionSchemaPayload {
-    const fields = form.fields_json
+    const fields = orderFieldsBySection(form.fields_json)
         .map((field) => ({
             ...field,
             key: normalizeFieldKey(field.key),

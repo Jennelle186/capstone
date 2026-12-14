@@ -7,6 +7,25 @@ import { Input } from "@/components/ui/input";
 import { normalizeFieldKey } from "@/lib/schema-utils";
 import type { ExtractionSchemaField } from "@/types/extractionSchema";
 
+/** Text as option matching sees it: case and extra spacing ignored, symbols kept. */
+function comparable(text: string): string {
+    return text.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/** The stored value for a new option. Usually the label as a key ("Grade 7" becomes "grade_7"). Key form
+ *  drops symbols, so when that value is taken or empty ("A-" after "A+", which is stored as "a"), the
+ *  symbols are kept ("a-"), and if that is taken too a number is added ("a_2"). */
+function autoValue(label: string, isTaken: (value: string) => boolean): string {
+    const asKey = normalizeFieldKey(label);
+    if (asKey && !isTaken(asKey)) return asKey;
+    const withSymbols = label.toLowerCase().replace(/\s+/g, "_");
+    if (!isTaken(withSymbols)) return withSymbols;
+    for (let n = 2; ; n += 1) {
+        const numbered = `${withSymbols}_${n}`;
+        if (!isTaken(numbered)) return numbered;
+    }
+}
+
 export default function FieldOptionEditor({
     options,
     onOptionsChange,
@@ -19,17 +38,45 @@ export default function FieldOptionEditor({
     const [newLabel, setNewLabel] = useState("");
     const [newValue, setNewValue] = useState("");
     const [showAdvanced, setShowAdvanced] = useState(false);
+    const [duplicateError, setDuplicateError] = useState("");
 
     const currentOptions = options ?? [];
 
     const addOption = () => {
-        if (!newLabel.trim()) return;
-        const value = showAdvanced && newValue.trim()
-            ? newValue.trim()
-            : normalizeFieldKey(newLabel);
-        onOptionsChange([...currentOptions, { value, label: newLabel.trim() }]);
+        const label = newLabel.trim();
+        if (!label) return;
+        // Extraction matches the AI's answer to an option label first, ignoring case and extra spacing, so two
+        // labels that differ only in those ("MALE" from the AI, "Male" typed here) cannot be told apart.
+        // Symbols do count: "A+", "A-" and "A" are different answers.
+        const sameLabel = currentOptions.find((opt) => comparable(opt.label) === comparable(label));
+        if (sameLabel) {
+            setDuplicateError(`"${sameLabel.label}" is already an option.`);
+            return;
+        }
+        // Each option is stored and counted in analytics by its value, so values must be unique too.
+        const valueTaken = (candidate: string) => currentOptions.find((opt) => comparable(opt.value) === comparable(candidate));
+        const typedValue = showAdvanced ? newValue.trim() : "";
+        if (typedValue) {
+            const usedBy = valueTaken(typedValue);
+            if (usedBy) {
+                setDuplicateError(`The value "${typedValue}" is already used by "${usedBy.label}".`);
+                return;
+            }
+        }
+        onOptionsChange([...currentOptions, { value: typedValue || autoValue(label, (v) => !!valueTaken(v)), label }]);
         setNewLabel("");
         setNewValue("");
+        setDuplicateError("");
+    };
+
+    const changeLabel = (label: string) => {
+        setNewLabel(label);
+        setDuplicateError("");
+    };
+
+    const changeValue = (value: string) => {
+        setNewValue(value);
+        setDuplicateError("");
     };
 
     const removeOption = (index: number) => {
@@ -42,7 +89,7 @@ export default function FieldOptionEditor({
             {currentOptions.length > 0 && (
                 <div className="flex flex-wrap gap-1">
                     {currentOptions.map((opt, i) => (
-                        <Badge key={opt.value} variant="secondary" className="h-6 gap-1 pr-1 text-xs">
+                        <Badge key={`${opt.value}-${i}`} variant="secondary" className="h-6 gap-1 pr-1 text-xs">
                             {opt.label}
                             <button
                                 type="button"
@@ -63,14 +110,14 @@ export default function FieldOptionEditor({
                         <Input
                             placeholder="Display Label (e.g., First Year Student)"
                             value={newLabel}
-                            onChange={(e) => setNewLabel(e.target.value)}
+                            onChange={(e) => changeLabel(e.target.value)}
                             disabled={readOnly}
                             className="h-7 text-xs"
                         />
                         <Input
                             placeholder="Stored Value (e.g., freshman_year_1)"
                             value={newValue}
-                            onChange={(e) => setNewValue(e.target.value)}
+                            onChange={(e) => changeValue(e.target.value)}
                             disabled={readOnly}
                             className="h-7 text-xs"
                         />
@@ -92,9 +139,10 @@ export default function FieldOptionEditor({
                         aria-label="New option"
                         placeholder="Type option and press Enter (e.g., Regular, Probational)"
                         value={newLabel}
-                        onChange={(e) => setNewLabel(e.target.value)}
+                        onChange={(e) => changeLabel(e.target.value)}
                         disabled={readOnly}
                         className="h-8 text-xs flex-1"
+                        aria-invalid={duplicateError ? true : undefined}
                         onKeyDown={(e) => { if (e.key === "Enter") addOption(); }}
                     />
                     <Button
@@ -109,6 +157,11 @@ export default function FieldOptionEditor({
                         <Plus className="h-3.5 w-3.5" />
                     </Button>
                 </div>
+            )}
+            {duplicateError && (
+                <p role="alert" className="text-xs text-destructive">
+                    {duplicateError}
+                </p>
             )}
             <button
                 type="button"

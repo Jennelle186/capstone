@@ -13,6 +13,7 @@ import {
     getSchemaFields,
     hasSchemaProperties,
     normalizeFieldKey,
+    orderFieldsBySection,
     patchSchemaField,
     preparePayload,
     removeSchemaField,
@@ -74,7 +75,10 @@ export default function ExtractionSchemasPage() {
     // Changes whenever a different schema or a blank draft is opened, so an Undo from the old one is refused.
     const formSessionRef = useRef(0);
     // Replaces the whole form with a loaded, new or saved schema, and counts it as having no unsaved changes.
-    const replaceForm = useCallback((next: ExtractionSchemaPayload) => {
+    const replaceForm = useCallback((loaded: ExtractionSchemaPayload) => {
+        // A schema saved before fields were kept in section order is put in order here, so it does not
+        // count as changed when opened.
+        const next = { ...loaded, fields_json: orderFieldsBySection(loaded.fields_json) };
         setFormState(next);
         setCleanSnapshot(formSnapshot(next));
         formSessionRef.current += 1;
@@ -368,10 +372,27 @@ export default function ExtractionSchemasPage() {
     // Confirmation dialogs for the guide. "start" asks before a guide replaces the open schema;
     // "remove" asks before the fields added during a guide are removed.
     type TourPrompt =
-        | { kind: "start"; request: TourStartRequest }
+        // unsavedName is set when the open schema had unsaved changes as the dialog opened. The dialog keeps that
+        // wording while it closes, even though starting with a blank draft has by then cleared the changes.
+        | { kind: "start"; request: TourStartRequest; unsavedName: string | null }
         | { kind: "remove"; ids: string[]; count: number };
     const [tourPrompt, setTourPrompt] = useState<TourPrompt | null>(null);
+    // The prompt the dialog shows. It keeps the last prompt while the dialog closes, so the closing dialog
+    // does not switch to the other prompt's text (such as "Remove the 0 fields") during its exit animation.
+    const [shownTourPrompt, setShownTourPrompt] = useState<TourPrompt | null>(null);
+    if (tourPrompt !== null && tourPrompt !== shownTourPrompt) setShownTourPrompt(tourPrompt);
     const promptDecidedRef = useRef(false);
+    const isDirtyRef = useRef(isDirty);
+    isDirtyRef.current = isDirty;
+    // Reads only refs, so it never changes and the guide listeners below need not be set up again.
+    const startPrompt = useCallback(
+        (request: TourStartRequest): TourPrompt => ({
+            kind: "start",
+            request,
+            unsavedName: isDirtyRef.current ? formStateRef.current.name.trim() || "this schema" : null,
+        }),
+        [],
+    );
 
     const confirmTourPrompt = () => {
         const prompt = tourPrompt;
@@ -379,6 +400,9 @@ export default function ExtractionSchemasPage() {
         promptDecidedRef.current = true;
         setTourPrompt(null);
         if (prompt.kind === "start") {
+            // The dialog told the admin that unsaved changes are lost. A sample generated in this form and never
+            // saved goes with them, as with Discard changes.
+            if (prompt.unsavedName !== null && !isSaving) void discardUnsavedSample(formStateRef.current.sample_file_key);
             const fresh = createEmptyPayload();
             setSelectedSchemaId(null);
             replaceForm(fresh);
@@ -459,7 +483,7 @@ export default function ExtractionSchemasPage() {
             }
             request.handled = true;
             promptDecidedRef.current = false;
-            setTourPrompt({ kind: "start", request });
+            setTourPrompt(startPrompt(request));
         };
 
         const onStart = () => {
@@ -489,7 +513,7 @@ export default function ExtractionSchemasPage() {
             window.removeEventListener("admin-tour:start", onStart);
             window.removeEventListener("admin-tour:end", onEnd);
         };
-    }, []);
+    }, [startPrompt]);
 
     // Runs the start request that arrived during loading, once the schemas have loaded.
     useEffect(() => {
@@ -503,8 +527,8 @@ export default function ExtractionSchemasPage() {
             return;
         }
         promptDecidedRef.current = false;
-        setTourPrompt({ kind: "start", request });
-    }, [isLoading]);
+        setTourPrompt(startPrompt(request));
+    }, [isLoading, startPrompt]);
 
     const selectSchema = (schema: ExtractionSchemaRecord) => {
         setSelectedSchemaId(schema.id);
@@ -675,7 +699,7 @@ export default function ExtractionSchemasPage() {
                         fields.splice(Math.min(index, fields.length), 0, removed);
                         return {
                             ...prev,
-                            fields_json: fields,
+                            fields_json: orderFieldsBySection(fields),
                             schema_json:
                                 removedNode && hasSchemaProperties(prev.schema_json)
                                     ? restoreSchemaField(prev.schema_json, removed, removedNode)
@@ -728,26 +752,18 @@ export default function ExtractionSchemasPage() {
         if (refuseFieldEditWhileGenerating()) return;
         setFormState((prev) => {
             const newField = createField();
-            if (!afterFieldId) {
-                return { ...prev, fields_json: [...prev.fields_json, newField] };
-            }
-            const idx = prev.fields_json.findIndex((f) => f.id === afterFieldId);
-            if (idx === -1) {
-                return { ...prev, fields_json: [...prev.fields_json, newField] };
-            }
-            let sectionId: string | null = null;
-            let sectionTitle: string | null = null;
-            for (let i = idx; i >= 0; i--) {
-                if (prev.fields_json[i].section_id) {
-                    sectionId = prev.fields_json[i].section_id!;
-                    sectionTitle = prev.fields_json[i].section_title!;
-                    break;
-                }
-            }
-            const field = { ...newField, section_id: sectionId, section_title: sectionTitle };
-            const fields = [...prev.fields_json];
-            fields.splice(idx + 1, 0, field);
-            return { ...prev, fields_json: fields };
+            const current = orderFieldsBySection(prev.fields_json);
+            const idx = afterFieldId ? current.findIndex((f) => f.id === afterFieldId) : -1;
+            // With no field to follow, the new field goes at the very end: in the last section shown.
+            const anchor = idx === -1 ? current[current.length - 1] : current[idx];
+            const field = {
+                ...newField,
+                section_id: anchor?.section_id ?? null,
+                section_title: anchor?.section_title ?? null,
+            };
+            const fields = [...current];
+            fields.splice(idx === -1 ? fields.length : idx + 1, 0, field);
+            return { ...prev, fields_json: orderFieldsBySection(fields) };
         });
     }, []);
 
@@ -759,16 +775,13 @@ export default function ExtractionSchemasPage() {
             section_title: title.trim(),
         };
         setFormState((prev) => {
-            if (!afterFieldId) {
-                return { ...prev, fields_json: [...prev.fields_json, sectionField] };
-            }
-            const idx = prev.fields_json.findIndex((f) => f.id === afterFieldId);
-            if (idx === -1) {
-                return { ...prev, fields_json: [...prev.fields_json, sectionField] };
-            }
-            const fields = [...prev.fields_json];
-            fields.splice(idx + 1, 0, sectionField);
-            return { ...prev, fields_json: fields };
+            // A section is shown as one block, so a new section starts after the whole section of the field
+            // it was added after. Keeping fields_json in that order keeps the field numbers matching the screen.
+            const current = orderFieldsBySection(prev.fields_json);
+            const idx = afterFieldId ? current.findIndex((f) => f.id === afterFieldId) : -1;
+            const fields = [...current];
+            fields.splice(idx === -1 ? fields.length : idx + 1, 0, sectionField);
+            return { ...prev, fields_json: orderFieldsBySection(fields) };
         });
     }, []);
 
@@ -924,7 +937,9 @@ export default function ExtractionSchemasPage() {
                 return {
                     ...prev,
                     schema_json: response.schema_json,
-                    fields_json: getSchemaFields(response.schema_json, response.fields_json.length > 0 ? response.fields_json : prev.fields_json),
+                    fields_json: orderFieldsBySection(
+                        getSchemaFields(response.schema_json, response.fields_json.length > 0 ? response.fields_json : prev.fields_json),
+                    ),
                     source_file_name: response.source_file_name ?? sampleFiles[0]?.name ?? prev.source_file_name,
                     sample_file_key: response.file_id || undefined,
                     name: prev.name || (blueprint?.form_name as string) || "",
@@ -989,7 +1004,7 @@ export default function ExtractionSchemasPage() {
                 return {
                     ...prev,
                     schema_json: response.schema_json,
-                    fields_json: getSchemaFields(response.schema_json, response.fields_json),
+                    fields_json: orderFieldsBySection(getSchemaFields(response.schema_json, response.fields_json)),
                     source_file_name: response.source_file_name ?? files[0]?.name ?? prev.source_file_name,
                     sample_file_key: response.file_id || undefined,
                     name: prev.name || (blueprint?.form_name as string) || "",
@@ -1089,14 +1104,39 @@ export default function ExtractionSchemasPage() {
             if (!token) throw new Error("Missing admin authentication token.");
             const formData = new FormData();
             sampleFiles.forEach((file) => formData.append("files", file));
+            // The test uses the schema open in the builder, with any unsaved edits, so a draft can be tested
+            // before it is activated. preparePayload gives the fields exactly as they would be saved.
+            const openSchema = preparePayload(formStateRef.current);
+            formData.append("fields_json", JSON.stringify(openSchema.fields_json));
+            formData.append("schema_name", openSchema.name);
+            if (selectedSchemaIdRef.current) formData.append("schema_id", selectedSchemaIdRef.current);
+            // Sent so the result can warn when the file was classified as a different document type.
+            if (openSchema.document_type_id) formData.append("document_type_id", openSchema.document_type_id);
             const response = await fetchWithClerkAuth("/api/admin/extractions/run", token, {
                 method: "POST",
                 body: formData,
             });
-            if (!response.ok) throw new Error("Extraction request failed.");
+            if (!response.ok) {
+                let message = "Extraction request failed.";
+                try {
+                    message = parseDocumentManagementApiError((await response.json()) as unknown, message);
+                } catch {
+                    // Ignore malformed payloads.
+                }
+                throw new Error(message);
+            }
             const result = (await response.json()) as SandboxExtractionResponse;
             setSandboxResponse(result);
-            toast.success("Extraction completed successfully.");
+            const detectedTypeId = result.classification.document_type_id;
+            const schemaTypeId = result.schema_info?.document_type_id;
+            if (detectedTypeId && schemaTypeId && detectedTypeId !== schemaTypeId) {
+                // The results card explains the mismatch. A success toast would contradict it.
+                toast.warning("The test finished, but the file looks like a different document type.");
+            } else if (result.fields.length > 0) {
+                toast.success("Extraction completed successfully.");
+            } else {
+                toast.warning("The test finished, but no fields were extracted.");
+            }
         } catch (error) {
             const message = error instanceof Error ? error.message : "Extraction failed.";
             toast.error(message);
@@ -1114,7 +1154,7 @@ export default function ExtractionSchemasPage() {
         );
     }
 
-    const removeCount = tourPrompt?.kind === "remove" ? tourPrompt.count : 0;
+    const removeCount = shownTourPrompt?.kind === "remove" ? shownTourPrompt.count : 0;
 
     return (
         <>
@@ -1192,12 +1232,14 @@ export default function ExtractionSchemasPage() {
                 onOpenChange={onTourPromptOpenChange}
             >
                 <AlertDialogContent>
-                    {tourPrompt?.kind === "start" ? (
+                    {shownTourPrompt?.kind === "start" ? (
                         <>
                             <AlertDialogHeader>
                                 <AlertDialogTitle>Start the tour with a blank draft?</AlertDialogTitle>
                                 <AlertDialogDescription>
-                                    The schema you have open is not changed.
+                                    {shownTourPrompt.unsavedName !== null
+                                        ? `Your unsaved changes to ${shownTourPrompt.unsavedName} will be lost if you start with a blank draft. Keep my schema starts the tour with your changes still open.`
+                                        : "The schema you have open is not changed."}
                                 </AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter className="sm:flex-wrap">
@@ -1205,8 +1247,11 @@ export default function ExtractionSchemasPage() {
                                 <Button variant="outline" onClick={keepSchemaForTour}>
                                     Keep my schema
                                 </Button>
-                                <AlertDialogAction onClick={confirmTourPrompt}>
-                                    Start with a blank draft
+                                <AlertDialogAction
+                                    variant={shownTourPrompt.unsavedName !== null ? "destructive" : "default"}
+                                    onClick={confirmTourPrompt}
+                                >
+                                    {shownTourPrompt.unsavedName !== null ? "Discard changes and start blank" : "Start with a blank draft"}
                                 </AlertDialogAction>
                             </AlertDialogFooter>
                         </>

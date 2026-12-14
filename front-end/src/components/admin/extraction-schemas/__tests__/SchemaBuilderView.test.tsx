@@ -440,3 +440,93 @@ describe("SchemaBuilderView unsaved changes, sections and empty state", () => {
     expect(screen.getByLabelText("Document Type")).toHaveTextContent("No document type (older schema)");
   });
 });
+
+describe("SchemaBuilderView Add field", () => {
+  const field = (id: string, section: string | null, key = id) => ({
+    id,
+    key,
+    type: "string" as const,
+    description: "",
+    required: false,
+    section_id: section,
+    section_title: section ? section.toUpperCase() : null,
+  });
+
+  function setup() {
+    const fields = [field("a1", "a", "Full name"), field("b1", "b", "Remarks")];
+    const added = field("new-field", "b", "");
+    const props = baseProps({
+      formState: { name: "Admission", status: "draft", fields_json: fields, schema_json: {}, document_type_id: null },
+    });
+    const view = render(<SchemaBuilderView {...props} />);
+    // The page adds the field to the end of the last section, as ExtractionSchemasPage.addField does.
+    (props.onAddField as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      view.rerender(
+        <SchemaBuilderView
+          {...props}
+          formState={{ ...props.formState, fields_json: [...fields, added] }}
+        />,
+      );
+    });
+    return { props, view };
+  }
+
+  it("opens the collapsed section the new field is in and focuses its Label Name", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: /^B, 1 field/ }));
+    expect(screen.getByRole("button", { name: /^B, 1 field/ })).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add field" }));
+
+    expect(screen.getByRole("button", { name: /^B, 2 fields/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByLabelText("Label Name for field 3")).toHaveFocus();
+  });
+
+  it("scrolls the new field into view", () => {
+    const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      setup();
+      fireEvent.click(screen.getByRole("button", { name: "Add field" }));
+      expect(scroll).toHaveBeenCalled();
+      expect(scroll.mock.contexts.at(-1)).toBe(screen.getByLabelText("Label Name for field 3"));
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("does not move focus when the fields change without Add field", () => {
+    const { props, view } = setup();
+    const before = document.activeElement;
+
+    // A generation or Undo changes the fields without the builder's Add field.
+    view.rerender(
+      <SchemaBuilderView
+        {...props}
+        formState={{ ...props.formState, fields_json: [...props.formState.fields_json, field("other", null, "")] }}
+      />,
+    );
+
+    expect(document.activeElement).toBe(before);
+  });
+
+  it("does not move focus on a later change when Add field added nothing", async () => {
+    const { props, view } = setup();
+    // The page refused the add, for example while read-only.
+    (props.onAddField as ReturnType<typeof vi.fn>).mockImplementation(() => {});
+    fireEvent.click(screen.getByRole("button", { name: "Add field" }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const before = document.activeElement;
+
+    // Later, an Undo restores one field.
+    view.rerender(
+      <SchemaBuilderView
+        {...props}
+        formState={{ ...props.formState, fields_json: [...props.formState.fields_json, field("restored", "b", "")] }}
+      />,
+    );
+
+    expect(document.activeElement).toBe(before);
+  });
+});

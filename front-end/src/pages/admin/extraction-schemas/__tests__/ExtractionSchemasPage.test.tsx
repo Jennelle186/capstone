@@ -61,7 +61,7 @@ vi.mock("react-router", async (importOriginal) => {
 
 vi.mock("sonner", () => ({
     // toast is also called on its own, for the "Removed" message with Undo.
-    toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), info: vi.fn() }),
+    toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() }),
 }));
 
 vi.mock("@/components/admin/extraction-schemas/ExtractionLayout", () => ({
@@ -1971,5 +1971,165 @@ describe("ExtractionSchemasPage sample, status and discard fixes", () => {
             finishSave();
             await saving;
         });
+    });
+});
+
+describe("ExtractionSchemasPage tour start with unsaved changes", () => {
+    beforeEach(async () => {
+        setupFetch([activeSchemaRecord()]);
+        await renderPage();
+        await waitFor(() => expect(hoisted.latestProps?.selectedSchemaId).toBe("schema-admission"));
+        act(() => {
+            hoisted.latestProps?.onFieldUpdate("field-units", { description: "Unsaved edit" });
+        });
+    });
+
+    it("warns that the unsaved changes are lost before starting with a blank draft", () => {
+        emitRequest();
+
+        const dialog = screen.getByRole("alertdialog");
+        expect(within(dialog).getByText(/Your unsaved changes to Admission Schema will be lost/)).toBeTruthy();
+        expect(within(dialog).queryByRole("button", { name: "Start with a blank draft" })).toBeNull();
+        expect(within(dialog).getByRole("button", { name: "Discard changes and start blank" })).toBeTruthy();
+    });
+
+    it("Discard changes and start blank opens a blank draft, and the closing dialog keeps its wording", () => {
+        const request = emitRequest();
+
+        fireEvent.click(screen.getByRole("button", { name: "Discard changes and start blank" }));
+
+        expect(request.proceed).toHaveBeenCalledTimes(1);
+        expect(hoisted.latestProps?.selectedSchemaId).toBeNull();
+        expect(hoisted.latestProps?.isDirty).toBe(false);
+        // The form is now a clean blank draft. A dialog still closing must not switch to the clean-form wording
+        // or name the blank draft.
+        expect(screen.queryByText("The schema you have open is not changed.")).toBeNull();
+        expect(screen.queryByText(/unsaved changes to Default Schema/)).toBeNull();
+        expect(screen.queryByRole("button", { name: "Start with a blank draft" })).toBeNull();
+    });
+
+    it("Keep my schema starts the tour with the unsaved edit still open", () => {
+        const request = emitRequest();
+
+        fireEvent.click(screen.getByRole("button", { name: "Keep my schema" }));
+
+        expect(request.proceed).toHaveBeenCalledTimes(1);
+        expect(hoisted.latestProps?.formState.fields_json[0].description).toBe("Unsaved edit");
+    });
+});
+
+describe("ExtractionSchemasPage field order", () => {
+    function sectionedRecord() {
+        const make = (id: string, section: string | null) => ({
+            ...createField(),
+            id,
+            key: id,
+            section_id: section,
+            section_title: section ? section.toUpperCase() : null,
+        });
+        return {
+            ...activeSchemaRecord(),
+            // Saved before fields were kept in section order: section "a" is split by section "b".
+            fields_json: [make("a1", "a"), make("b1", "b"), make("a2", "a")],
+        };
+    }
+
+    beforeEach(async () => {
+        setupFetch([sectionedRecord()]);
+        await renderPage();
+        await waitFor(() => expect(hoisted.latestProps?.selectedSchemaId).toBe("schema-admission"));
+    });
+
+    it("opens a saved schema in display order without marking it changed", () => {
+        expect(hoisted.latestProps?.formState.fields_json.map((f) => f.id)).toEqual(["a1", "a2", "b1"]);
+        expect(hoisted.latestProps?.isDirty).toBe(false);
+    });
+
+    it("Add field puts the new field last, in the last section", () => {
+        act(() => {
+            hoisted.latestProps?.onAddField();
+        });
+
+        const fields = hoisted.latestProps!.formState.fields_json;
+        expect(fields.slice(0, 3).map((f) => f.id)).toEqual(["a1", "a2", "b1"]);
+        expect(fields[3].section_id).toBe("b");
+    });
+
+    it("a field added after a field joins that field's section, directly after it", () => {
+        act(() => {
+            hoisted.latestProps?.onAddField("a1");
+        });
+
+        const fields = hoisted.latestProps!.formState.fields_json;
+        expect(fields[1].section_id).toBe("a");
+        expect([fields[0].id, fields[2].id, fields[3].id]).toEqual(["a1", "a2", "b1"]);
+    });
+});
+
+describe("ExtractionSchemasPage Live File Testing", () => {
+    beforeEach(async () => {
+        vi.mocked(toast.success).mockClear();
+        vi.mocked(toast.warning).mockClear();
+        setupFetch([activeSchemaRecord()]);
+        await renderPage();
+        await waitFor(() => expect(hoisted.latestProps?.selectedSchemaId).toBe("schema-admission"));
+    });
+
+    function mockRun(result: unknown) {
+        const base = hoisted.fetchMock!.getMockImplementation()!;
+        hoisted.fetchMock!.mockImplementation(async (path: string, token: string, init?: RequestInit) =>
+            path === "/api/admin/extractions/run" ? jsonResponse(result) : base(path, token, init),
+        );
+    }
+
+    async function runTest() {
+        act(() => {
+            hoisted.latestProps?.onSampleFilesChange([new File(["%PDF"], "card.pdf", { type: "application/pdf" })]);
+        });
+        await act(async () => {
+            await hoisted.latestProps?.onRunExtraction?.();
+        });
+        const call = hoisted.fetchMock!.mock.calls.find(([path]) => path === "/api/admin/extractions/run");
+        return call![2]!.body as FormData;
+    }
+
+    it("tests the open schema, unsaved edits included", async () => {
+        mockRun({ classification: {}, schema_info: { id: "schema-admission", name: "Admission Schema", source: "open" }, fields: [{ key: "units_taken", label: "", type: "string", value: "21", confidence: 0.9 }] });
+        act(() => {
+            hoisted.latestProps?.onFieldUpdate("field-units", { description: "Unsaved edit" });
+        });
+
+        const body = await runTest();
+
+        const sent = JSON.parse(body.get("fields_json") as string) as { key: string; description: string }[];
+        expect(sent.map((f) => f.key)).toEqual(["units_taken"]);
+        expect(sent[0].description).toBe("Unsaved edit");
+        expect(body.get("schema_id")).toBe("schema-admission");
+        expect(body.get("schema_name")).toBe("Admission Schema");
+        // This schema has no document type, so none is sent and no mismatch warning can be shown.
+        expect(body.get("document_type_id")).toBeNull();
+        expect(toast.success).toHaveBeenCalledWith("Extraction completed successfully.");
+    });
+
+    it("warns instead of reporting success when the file is a different document type", async () => {
+        mockRun({
+            classification: { document_type_id: "type-birth", document_type_name: "PSA Birth Certificate", document_type_code: "BIRTH_CERT", confidence: 1, reasoning: "" },
+            schema_info: { id: "schema-admission", name: "Admission Schema", source: "open", document_type_id: "type-report", document_type_name: "Report Card" },
+            fields: [{ key: "units_taken", label: "", type: "string", value: "", confidence: 0.1 }],
+        });
+
+        await runTest();
+
+        expect(toast.success).not.toHaveBeenCalledWith("Extraction completed successfully.");
+        expect(toast.warning).toHaveBeenCalledWith("The test finished, but the file looks like a different document type.");
+    });
+
+    it("does not report success when no fields came back", async () => {
+        mockRun({ classification: {}, schema_info: null, fields: [] });
+
+        await runTest();
+
+        expect(toast.success).not.toHaveBeenCalledWith("Extraction completed successfully.");
+        expect(toast.warning).toHaveBeenCalledWith("The test finished, but no fields were extracted.");
     });
 });

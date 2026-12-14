@@ -199,6 +199,47 @@ export default function SchemaBuilderView({
     // even before the schema is saved or registered.
     const groupSuggestions = mergeGroupSuggestions(analyticsGroupSuggestions, formState.fields_json);
 
+    // A field added here may land far down the list, or in a collapsed section. So Add field opens the section
+    // the field goes into, and once it is shown, its Label Name box is scrolled into view and focused. Only adds
+    // made from the builder do this: Undo, a generation, or the guide changing fields does not move the focus.
+    const pendingAddRef = useRef<Set<string> | null>(null);
+
+    const addField = (afterFieldId?: string) => {
+        // The same section the page adds to: the section of the field it follows, or else the last section shown.
+        const shown = sections.flatMap((group) => group.fields);
+        const anchor = afterFieldId ? shown.find((f) => f.id === afterFieldId) : shown[shown.length - 1];
+        const sid = anchor?.section_id ?? "__nosection__";
+        setCollapsedSections((prev) => {
+            if (!prev.has(sid)) return prev;
+            const next = new Set(prev);
+            next.delete(sid);
+            return next;
+        });
+        const pending = new Set(formState.fields_json.map((f) => f.id));
+        pendingAddRef.current = pending;
+        if (afterFieldId === undefined) onAddField();
+        else onAddField(afterFieldId);
+        // If no field was added, forget the click, so a later change such as Undo does not move the cursor.
+        setTimeout(() => {
+            if (pendingAddRef.current === pending) pendingAddRef.current = null;
+        }, 0);
+    };
+
+    useEffect(() => {
+        const before = pendingAddRef.current;
+        if (!before) return;
+        pendingAddRef.current = null;
+        const added = formState.fields_json.filter((f) => !before.has(f.id));
+        // Exactly one new field is the one just added. None means the add was refused (a generation is running);
+        // more than one means something else replaced the fields, so focus is left alone.
+        if (added.length !== 1) return;
+        const row = document.querySelector<HTMLElement>(`[data-field-row="${CSS.escape(added[0].id)}"]`);
+        const input = row?.querySelector<HTMLInputElement>('input[aria-label^="Label Name"]');
+        if (!input) return;
+        input.scrollIntoView?.({ block: "center", behavior: "smooth" });
+        input.focus({ preventScroll: true });
+    }, [formState.fields_json]);
+
     const toggleSection = (sid: string) => {
         setCollapsedSections((prev) => {
             const next = new Set(prev);
@@ -412,7 +453,7 @@ export default function SchemaBuilderView({
                                 {isGenerating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-emerald-600" />}
                                 {isGenerating ? "AI Drafting..." : "Draft Fields with AI"}
                             </Button>
-                            <Button data-tour="schema-add-field" onClick={() => onAddField()} variant="outline" size="sm" className="rounded-xl bg-white text-slate-700 border-slate-200 text-xs font-semibold gap-1 shrink-0 cursor-pointer">
+                            <Button data-tour="schema-add-field" onClick={() => addField()} variant="outline" size="sm" className="rounded-xl bg-white text-slate-700 border-slate-200 text-xs font-semibold gap-1 shrink-0 cursor-pointer">
                                 <Plus className="h-4 w-4 text-emerald-600" /> Add field
                             </Button>
                         </div>
@@ -426,7 +467,7 @@ export default function SchemaBuilderView({
                                 Add them by hand, or drop a sample file above to generate them.
                             </p>
                             <div className="mt-4 flex justify-center gap-2">
-                                <Button type="button" variant="outline" size="sm" className="gap-1" onClick={() => onAddField()}>
+                                <Button type="button" variant="outline" size="sm" className="gap-1" onClick={() => addField()}>
                                     <Plus className="h-4 w-4" /> Add first field
                                 </Button>
                                 <Button type="button" variant="outline" size="sm" className="gap-1" onClick={() => onAddSection()}>
@@ -488,7 +529,7 @@ export default function SchemaBuilderView({
                                     {/* Column names once per section, instead of inside every field row. */}
                                     {!isCollapsed && section.fields.length > 0 ? <FieldListHeader /> : null}
                                     {!isCollapsed && section.fields.map((field) => (
-                                        <div key={field.id}>
+                                        <div key={field.id} data-field-row={field.id}>
                                             <FieldEditorRow
                                                 field={field}
                                                 index={formState.fields_json.findIndex((f) => f.id === field.id)}
@@ -503,7 +544,7 @@ export default function SchemaBuilderView({
                                             />
                                             <InsertZone
                                                 afterFieldId={field.id}
-                                                onAddField={onAddField}
+                                                onAddField={addField}
                                                 onAddSection={onAddSection}
                                             />
                                         </div>
@@ -516,7 +557,7 @@ export default function SchemaBuilderView({
                     {formState.fields_json.length > 0 && (
                         <InsertZone
                             afterFieldId={formState.fields_json[formState.fields_json.length - 1]?.id}
-                            onAddField={onAddField}
+                            onAddField={addField}
                             onAddSection={onAddSection}
                         />
                     )}
