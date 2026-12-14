@@ -277,6 +277,8 @@ class SandboxClassificationResult(BaseModel):
     document_type_code: str = ""
     confidence: float = 0.0
     reasoning: str = ""
+    # True when the classification request itself failed, as opposed to Gemini finding no matching type.
+    failed: bool = False
 
 
 class SandboxSchemaInfo(BaseModel):
@@ -295,3 +297,6 @@ class SandboxExtractionResponse(BaseModel):
     classification: SandboxClassificationResult
     schema_info: SandboxSchemaInfo | None = None
     fields: list[SandboxFieldResult] = []
+    # True when reading the fields failed, for example a Gemini timeout, so the empty field list does not
+    # mean the schema found nothing. The error itself is only logged, as it can name internal details.
+    extraction_failed: bool = False

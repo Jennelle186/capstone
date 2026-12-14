@@ -111,6 +111,8 @@ export interface SandboxClassificationResult {
     document_type_code: string;
     confidence: number;
     reasoning: string;
+    /** The classification request failed, as opposed to finding no matching type. */
+    failed?: boolean;
 }
 
 export interface SandboxSchemaInfo {
@@ -138,4 +140,6 @@ export interface SandboxExtractionResponse {
     classification: SandboxClassificationResult;
     schema_info: SandboxSchemaInfo | null;
     fields: SandboxFieldResult[];
+    /** Reading the fields failed, so the empty field list does not mean the schema found nothing. */
+    extraction_failed?: boolean;
 }

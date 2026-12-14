@@ -117,7 +117,7 @@ async def run_sandbox_extraction(
             )
         except Exception:
             logger.warning("Sandbox classification failed", exc_info=True)
-            class_result = SandboxClassificationResult()
+            class_result = SandboxClassificationResult(failed=True)
 
         # ── Schema Lookup ─────────────────────────────────────────────────
         schema_info: SandboxSchemaInfo | None = None
@@ -157,6 +157,7 @@ async def run_sandbox_extraction(
         # ── Field Extraction ──────────────────────────────────────────────
         fields_result: list[SandboxFieldResult] = []
 
+        extraction_failed = False
         if field_defs:
             try:
                 # Computed fields are worked out from other fields, as in a real submission, not read by Gemini.
@@ -208,11 +209,14 @@ async def run_sandbox_extraction(
                     ))
             except Exception:
                 logger.warning("Sandbox field extraction failed", exc_info=True)
+                extraction_failed = True
+                fields_result = []  # Rows built before the failure would be an incomplete result.
 
         return SandboxExtractionResponse(
             classification=class_result,
             schema_info=schema_info,
             fields=fields_result,
+            extraction_failed=extraction_failed,
         )
 
     except Exception:
