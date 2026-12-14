@@ -267,8 +267,10 @@ def _render_letterhead(
 
 
 def _apply_page_settings(doc: Document, page: dict[str, Any] | None) -> None:
-    if not page:
-        return
+    # A form whose page setup was never saved has no "page". The editor shows it as A4 portrait with the
+    # default margins (DEFAULT_PAGE_SETTINGS in front-end/src/lib/formLayout.ts), so the export uses the same
+    # values instead of python-docx's own default, US Letter.
+    page = page or {}
     section = doc.sections[0]
     size = page.get("size", "A4")
     orientation = page.get("orientation", "portrait")
