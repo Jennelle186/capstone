@@ -2,7 +2,7 @@
 
 import { useAuth } from "@clerk/clerk-react";
 import { Download, Eye, FilePlus, Loader2, Pencil, Printer, RefreshCw, Save, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import CreateFormModal from "@/components/admin/forms/CreateFormModal";
@@ -45,6 +45,11 @@ export default function FormsPage() {
     const [forms, setForms] = useState<FormRecord[]>([]);
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [selectedForm, setSelectedForm] = useState<FormRecord | null>(null);
+    // Counts form openings, including opening the same form again. A save that finishes after a later opening
+    // leaves the page alone, as the form shown is no longer the one that was saved.
+    const openCountRef = useRef(0);
+    const selectedIdRef = useRef<string | null>(null);
+    selectedIdRef.current = selectedId;
     const [doc, setDoc] = useState<StructuredFormDocument | null>(null);
     const [isLegacy, setIsLegacy] = useState(false);
     const [mode, setMode] = useState<FormPaperMode>("edit");
@@ -57,6 +62,16 @@ export default function FormsPage() {
     // changedNotice is set when a confirm was refused because the changes no longer matched the preview.
     const [syncPreview, setSyncPreview] = useState<{ formId: string; result: SyncSchemaResult; changedNotice?: string } | null>(null);
     const [isSyncing, setIsSyncing] = useState(false);
+    // The form as last opened or saved. Sync reads the saved form, so edits made since are offered for saving first.
+    const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
+    const docSnapshot = useMemo(() => (doc ? JSON.stringify(doc) : null), [doc]);
+    const hasUnsavedChanges = docSnapshot !== null && docSnapshot !== savedSnapshot;
+    // The form as currently edited, read after a save finishes, since the editor stays usable while it runs.
+    const docSnapshotRef = useRef(docSnapshot);
+    docSnapshotRef.current = docSnapshot;
+    const hasUnsavedChangesRef = useRef(hasUnsavedChanges);
+    hasUnsavedChangesRef.current = hasUnsavedChanges;
+    const [saveBeforeSyncOpen, setSaveBeforeSyncOpen] = useState(false);
 
     // The guide shows the Create form dialog on its dialog steps, closes it on other steps and when it ends.
     // While the guide shows the dialog, a click outside it does not close it, so the guide panel stays usable.
@@ -122,11 +137,13 @@ export default function FormsPage() {
     }, [isLoaded, isSignedIn, request]);
 
     const handleSelect = (form: FormRecord) => {
+        openCountRef.current += 1;
         setSelectedId(form.id);
         setSelectedForm(form);
         const parsed = parseStructuredDocument(form.document_json);
         const normalized = parsed ? fieldsToBlocks(parsed) : null;
         setDoc(normalized);
+        setSavedSnapshot(normalized ? JSON.stringify(normalized) : null);
         setIsLegacy(parsed === null);
         setMode("edit");
         setPrintMetrics(null);
@@ -137,12 +154,17 @@ export default function FormsPage() {
         handleSelect(form);
     };
 
-    const handleSave = async () => {
-        if (!selectedForm || !doc) return;
+    /** Saves the form. Resolves to the form as saved, or null when it was not saved or another form was
+     *  opened meanwhile. */
+    const saveForm = async (): Promise<string | null> => {
+        if (!selectedForm || !doc) return null;
         if (!isPersistable(doc)) {
             toast.error("This form has unresolved AI-generated fields. Map or delete them before saving.");
-            return;
+            return null;
         }
+        // The form as sent. Edits made while the save is in progress still count as unsaved afterwards.
+        const sentSnapshot = JSON.stringify(doc);
+        const openCount = openCountRef.current;
         setIsSaving(true);
         try {
             const payload: FormUpdatePayload = {
@@ -157,14 +179,28 @@ export default function FormsPage() {
             });
             if (!res.ok) throw new Error(`Save failed (${res.status}).`);
             const updated = (await res.json()) as FormRecord;
-            setSelectedForm(updated);
             setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
             toast.success("Form saved.");
+            // A form was opened while this one saved. The caller does not go on to sync what is no longer shown.
+            if (openCountRef.current !== openCount) {
+                // It was this same form again, opened from the list's copy from before the save. Unless it has been
+                // edited since, show the saved copy, so a later Save does not write the older copy over it.
+                if (selectedIdRef.current === updated.id && !hasUnsavedChangesRef.current) handleSelect(updated);
+                return null;
+            }
+            setSelectedForm(updated);
+            setSavedSnapshot(sentSnapshot);
+            return sentSnapshot;
         } catch (error) {
             toast.error(error instanceof Error ? error.message : "Failed to save form.");
+            return null;
         } finally {
             setIsSaving(false);
         }
+    };
+
+    const handleSave = async () => {
+        await saveForm();
     };
 
     const handleDelete = async (id: string) => {
@@ -175,7 +211,9 @@ export default function FormsPage() {
             if (selectedId === id) {
                 setSelectedId(null);
                 setSelectedForm(null);
+                openCountRef.current += 1;
                 setDoc(null);
+                setSavedSnapshot(null);
                 setIsLegacy(false);
                 setPrintMetrics(null);
             }
@@ -233,8 +271,40 @@ export default function FormsPage() {
         return (await res.json()) as SyncSchemaResult;
     };
 
-    // Sync changes the linked schema, which may be the active one, so it first shows what would change.
+    // Sync reads the saved form, so with unsaved edits it first offers to save them. Otherwise the preview
+    // would leave them out, and could even say the schema is already in sync.
     const handleSyncSchema = async () => {
+        if (!selectedForm || isSyncing || isSaving) return;
+        if (hasUnsavedChanges) {
+            setSaveBeforeSyncOpen(true);
+            return;
+        }
+        await previewSync();
+    };
+
+    const saveThenSync = async () => {
+        setSaveBeforeSyncOpen(false);
+        const saved = await saveForm();
+        if (saved === null) return;
+        // The form was edited while it saved, so the saved copy is not what is shown. Ask again.
+        if (docSnapshotRef.current !== saved) {
+            setSaveBeforeSyncOpen(true);
+            return;
+        }
+        await previewSync();
+    };
+
+    // Sync from the last saved form, leaving the unsaved edits as they are. The only way to sync while the
+    // edits cannot be saved, such as with AI-generated fields that are not mapped yet.
+    const syncSavedVersion = async () => {
+        setSaveBeforeSyncOpen(false);
+        await previewSync();
+    };
+
+    const canSaveEdits = doc !== null && isPersistable(doc);
+
+    // Sync changes the linked schema, which may be the active one, so it first shows what would change.
+    const previewSync = async () => {
         if (!selectedForm || isSyncing) return;
         setIsSyncing(true);
         try {
@@ -450,6 +520,28 @@ export default function FormsPage() {
                 preventOutsideClose={tourDialogOpen}
             />
 
+            <AlertDialog open={saveBeforeSyncOpen} onOpenChange={setSaveBeforeSyncOpen}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Save your changes first?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            {canSaveEdits
+                                ? "This form has unsaved changes. Sync fields uses the saved form. Save and sync includes your changes. Sync saved version leaves them out."
+                                : "This form has unsaved changes that cannot be saved yet, because some AI-generated fields are not mapped. You can sync the saved version, which leaves your changes out."}
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogAction variant="outline" onClick={() => void syncSavedVersion()}>
+                            Sync saved version
+                        </AlertDialogAction>
+                        {canSaveEdits ? (
+                            <AlertDialogAction onClick={() => void saveThenSync()}>Save and sync</AlertDialogAction>
+                        ) : null}
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+
             <AlertDialog open={syncPreview !== null} onOpenChange={(open) => { if (!open) setSyncPreview(null); }}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
@@ -468,7 +560,6 @@ export default function FormsPage() {
                         </p>
                     ) : null}
                     {syncPreview ? <SyncChangeList result={syncPreview.result} /> : null}
-                    <p className="text-xs text-muted-foreground">Sync uses the form as last saved. Save first to include newer edits.</p>
                     <AlertDialogFooter>
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
                         <AlertDialogAction
