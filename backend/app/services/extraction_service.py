@@ -12,6 +12,7 @@ from ..models import DocumentSubmission, Student, SubmissionStatus
 from ..services.gcp_pipeline import GcpPipelineError, extract_fields_from_document
 from ..services.students import sync_program_from_extraction
 from ..utils.computation import apply_computed_fields
+from ..utils.extraction_values import normalize_extracted_value
 
 logger = logging.getLogger(__name__)
 
@@ -64,22 +65,7 @@ async def extract_single(
                 value = str(gemini_result) if gemini_result else ""
                 confidence = 0.0
 
-            options = field_def.get("options") or []
-            if options:
-                matched = next(
-                    (o["value"] for o in options if o.get("label", "").lower() == value.lower()),
-                    next(
-                        (o["value"] for o in options if o.get("value", "").lower() == value.lower()),
-                        None,
-                    ),
-                )
-                if matched:
-                    value = matched
-
-            if field_def.get("ui_component") == "date_picker" and value and "/" in value:
-                parts = value.split("/")
-                if len(parts) == 3 and len(parts[2]) == 4:
-                    value = f"{parts[2]}-{parts[0].zfill(2)}-{parts[1].zfill(2)}"
+            value = normalize_extracted_value(field_def, value)
 
             # Store extracted_value alongside value so StepSubmit can compute
             # real extraction accuracy by comparing original AI output vs user edits.

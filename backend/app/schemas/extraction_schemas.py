@@ -267,6 +267,8 @@ class SandboxFieldResult(BaseModel):
     type: str = "string"
     value: str = ""
     confidence: float = 0.0
+    # Worked out from other fields, not read from the document.
+    is_computed: bool = False
 
 
 class SandboxClassificationResult(BaseModel):
@@ -280,6 +282,13 @@ class SandboxClassificationResult(BaseModel):
 class SandboxSchemaInfo(BaseModel):
     id: str
     name: str
+    # "open": the schema open in the builder, which may be an unsaved draft. "active": the classified
+    # document type's active schema, used when the builder sends no fields.
+    source: Literal["open", "active"] = "active"
+    # The document type the schema is for, so the page can warn when the test file was classified as
+    # another type. None for a draft with no document type chosen yet.
+    document_type_id: str | None = None
+    document_type_name: str = ""
 
 
 class SandboxExtractionResponse(BaseModel):

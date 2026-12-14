@@ -80,6 +80,17 @@ export default function SandboxTestingView({
     const isCurrentPdf = currentFile !== null && isPdfFile(currentFile);
 
     const response = sandboxResponse as SandboxExtractionResponse | null;
+    // The file was classified as one document type, but the schema tested is for another. The results then
+    // say little about the schema. Only shown when both types are known.
+    const typeMismatch =
+        response?.schema_info?.document_type_id &&
+        response.classification.document_type_id &&
+        response.schema_info.document_type_id !== response.classification.document_type_id
+            ? {
+                  detected: response.classification.document_type_name || response.classification.document_type_code,
+                  schemaType: response.schema_info.document_type_name || "another document type",
+              }
+            : null;
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files.length > 0) {
@@ -115,7 +126,7 @@ export default function SandboxTestingView({
                             <FileText className="h-4 w-4 text-primary" /> Document Workspace
                         </CardTitle>
                         <CardDescription className="text-xs text-slate-500 font-medium">
-                            Upload a sample document to test extraction against the active schema.
+                            Upload a sample document to test extraction with the schema open in the Builder, including unsaved changes. A blank draft uses the active schema for the file's document type.
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="pt-6 space-y-4">
@@ -298,14 +309,17 @@ export default function SandboxTestingView({
                                     </div>
                                 )}
 
-                                {/* Active Schema Status */}
+                                {/* Schema used for the test */}
                                 {response.schema_info ? (
                                     <div className="p-3 rounded-xl border border-emerald-100 bg-emerald-50/30 flex items-start gap-2">
                                         <CheckCircle2 className="h-4 w-4 text-emerald-700 mt-0.5 shrink-0" />
                                         <div>
-                                            <h5 className="text-[11px] font-bold text-emerald-950">Active Schema Found</h5>
+                                            <h5 className="text-[11px] font-bold text-emerald-950">
+                                                {response.schema_info.source === "open" ? "Tested With the Open Schema" : "Active Schema Found"}
+                                            </h5>
                                             <p className="text-xs text-emerald-800 leading-normal">
-                                                Using <span className="font-bold">{response.schema_info.name}</span> for extraction.
+                                                Using <span className="font-bold">{response.schema_info.name}</span> for extraction
+                                                {response.schema_info.source === "open" ? ", including any unsaved changes." : "."}
                                             </p>
                                         </div>
                                     </div>
@@ -316,6 +330,20 @@ export default function SandboxTestingView({
                                             <h5 className="text-[11px] font-bold text-amber-950">No Active Schema</h5>
                                             <p className="text-xs text-amber-800 leading-normal">
                                                 Classification succeeded, but no active schema exists for this document type.
+                                            </p>
+                                        </div>
+                                    </div>
+                                ) : null}
+
+                                {typeMismatch ? (
+                                    <div role="alert" className="p-3 rounded-xl border border-amber-200 bg-amber-50 flex items-start gap-2">
+                                        <AlertTriangle className="h-4 w-4 text-amber-700 mt-0.5 shrink-0" />
+                                        <div>
+                                            <h5 className="text-[11px] font-bold text-amber-950">Different Document Type</h5>
+                                            <p className="text-xs text-amber-900 leading-normal">
+                                                This file looks like a <span className="font-bold">{typeMismatch.detected}</span>, but the
+                                                schema tested is for <span className="font-bold">{typeMismatch.schemaType}</span>. The
+                                                results may not be meaningful. Check that you uploaded the right file.
                                             </p>
                                         </div>
                                     </div>
@@ -343,6 +371,7 @@ export default function SandboxTestingView({
                                                                 <span className="font-semibold text-slate-700">{f.label || f.key}</span>
                                                                 <br />
                                                                 {f.label && <span className="text-[10px] text-slate-400 font-mono">{f.key}</span>}
+                                                                {f.is_computed && <span className="ml-1 text-[10px] text-slate-500">(computed)</span>}
                                                             </td>
                                                             <td className="px-3 py-2 text-slate-800 max-w-[120px] truncate" title={f.value}>
                                                                 {f.value || <span className="text-slate-300 italic">empty</span>}
@@ -361,7 +390,7 @@ export default function SandboxTestingView({
                                         <div className="flex-1 flex items-center justify-center rounded-xl border border-dashed border-slate-200 p-6">
                                             <p className="text-xs text-slate-400 text-center">
                                                 {response.classification.document_type_code && !response.schema_info
-                                                    ? "Activate a schema for this document type to extract fields."
+                                                    ? "Activate a schema for this document type, or add fields in the Builder, to extract fields."
                                                     : "No fields were extracted from the document."}
                                             </p>
                                         </div>

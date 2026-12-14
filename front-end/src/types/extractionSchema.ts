@@ -114,8 +114,14 @@ export interface SandboxClassificationResult {
 }
 
 export interface SandboxSchemaInfo {
+    /** Empty for an unsaved draft. */
     id: string;
     name: string;
+    /** "open": the schema open in the builder, saved or not. "active": the document type's active schema. */
+    source?: "open" | "active";
+    /** The document type the schema is for. Null for a draft with no document type yet. */
+    document_type_id?: string | null;
+    document_type_name?: string;
 }
 
 export interface SandboxFieldResult {
@@ -124,6 +130,8 @@ export interface SandboxFieldResult {
     type: string;
     value: string;
     confidence: number;
+    /** Worked out from other fields, not read from the document. */
+    is_computed?: boolean;
 }
 
 export interface SandboxExtractionResponse {
